@@ -688,7 +688,7 @@ fun PhotoEditorScreen(
     }
 }
 
-private fun cropRectForRatio(targetRatio: Float?, imageRatio: Float): NormalizedCropRect {
+internal fun cropRectForRatio(targetRatio: Float?, imageRatio: Float): NormalizedCropRect {
     if (targetRatio == null || imageRatio <= 0f) return NormalizedCropRect()
     return if (imageRatio > targetRatio) {
         val width = (targetRatio / imageRatio).coerceIn(0.04f, 1f)
