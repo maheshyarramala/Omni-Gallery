@@ -49,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -190,6 +191,22 @@ fun PhotoEditorScreen(
                 )
             }
             Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        }
+    }
+
+    // Release editor-owned bitmaps when replaced or when the editor leaves composition.
+    // The transformed preview can alias the source bitmap for an identity transform.
+    DisposableEffect(transformedPreview, sourceBitmap) {
+        onDispose {
+            transformedPreview?.let { preview ->
+                if (preview !== sourceBitmap && !preview.isRecycled) preview.recycle()
+            }
+        }
+    }
+    DisposableEffect(sourceBitmap) {
+        val ownedSource = sourceBitmap
+        onDispose {
+            ownedSource?.let { if (!it.isRecycled) it.recycle() }
         }
     }
 
