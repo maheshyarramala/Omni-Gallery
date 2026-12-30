@@ -82,6 +82,28 @@ data class EditorTransformState(
     val strokes: List<DrawStroke> = emptyList()
 )
 
+internal fun mapStrokeToCrop(
+    stroke: DrawStroke,
+    crop: NormalizedCropRect,
+    sourceWidth: Int,
+    sourceHeight: Int
+): DrawStroke {
+    val safeCrop = crop.clamped()
+    val cropWidth = (safeCrop.right - safeCrop.left).coerceAtLeast(0.0001f)
+    val cropHeight = (safeCrop.bottom - safeCrop.top).coerceAtLeast(0.0001f)
+    val fullMinDimension = minOf(sourceWidth, sourceHeight).coerceAtLeast(1).toFloat()
+    val cropMinDimension = minOf(sourceWidth * cropWidth, sourceHeight * cropHeight).coerceAtLeast(1f)
+    return stroke.copy(
+        points = stroke.points.map { point ->
+            Offset(
+                x = (point.x - safeCrop.left) / cropWidth,
+                y = (point.y - safeCrop.top) / cropHeight
+            )
+        },
+        strokeWidthFraction = stroke.strokeWidthFraction * fullMinDimension / cropMinDimension
+    )
+}
+
 object ImageEditorProcessor {
 
     fun buildCombinedColorMatrix(
@@ -308,8 +330,9 @@ object ImageEditorProcessor {
             }
             cropped.recycle()
 
-            // 4. Draw freehand strokes
-            state.strokes.forEach { stroke ->
+            // 4. Draw strokes in crop-local coordinates so they remain aligned after cropping.
+            state.strokes.forEach { originalStroke ->
+                val stroke = mapStrokeToCrop(originalStroke, crop, transformed.width, transformed.height)
                 if (stroke.points.size >= 2) {
                     val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = stroke.color.toArgb()
