@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.FilterVintage
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -130,6 +131,7 @@ fun PhotoEditorScreen(
 
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isSaving by remember { mutableStateOf(false) }
+    var showReplaceConfirmation by remember { mutableStateOf(false) }
     var showOriginalPreview by remember { mutableStateOf(false) }
     var activeTool by remember { mutableStateOf(EditorTool.TRANSFORM) }
     var editorState by remember { mutableStateOf(EditorTransformState()) }
@@ -287,6 +289,25 @@ fun PhotoEditorScreen(
         ColorFilter.colorMatrix(ColorMatrix(androidMatrix.array))
     }
 
+    if (showReplaceConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showReplaceConfirmation = false },
+            title = { Text("Replace original photo?") },
+            text = { Text("This overwrites the selected photo. Save Copy keeps the original unchanged.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showReplaceConfirmation = false
+                        requestReplaceOriginal()
+                    }
+                ) { Text("Continue") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReplaceConfirmation = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -322,7 +343,7 @@ fun PhotoEditorScreen(
                 Text(if (showOriginalPreview) "After" else "Before", color = Color.White)
             }
             TextButton(
-                onClick = { requestReplaceOriginal() },
+                onClick = { showReplaceConfirmation = true },
                 enabled = sourceBitmap != null && !isSaving
             ) {
                 Text("Replace")
