@@ -306,7 +306,7 @@ object ImageEditorProcessor {
                 put(MediaStore.Images.Media.DISPLAY_NAME, outName)
                 put(MediaStore.Images.Media.MIME_TYPE, mime)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/TagVault Edited/")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Omni Gallery Edited/")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
             }
