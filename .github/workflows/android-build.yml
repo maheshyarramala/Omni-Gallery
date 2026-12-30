@@ -25,6 +25,19 @@ jobs:
           distribution: 'temurin'
           cache: 'gradle'
 
+      # The project intentionally uses its custom debugConfig signing setup.
+      # Generate the standard Android debug identity on the ephemeral CI runner;
+      # debug.keystore is gitignored and is never committed.
+      - name: Generate CI debug keystore
+        run: |
+          keytool -genkeypair -v \\
+            -keystore debug.keystore \\
+            -storepass android \\
+            -alias androiddebugkey \\
+            -keypass android \\
+            -dname "CN=Android Debug,O=Android,C=US" \\
+            -keyalg RSA -keysize 2048 -validity 10000
+
       - name: Run Unit & Robolectric Tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
