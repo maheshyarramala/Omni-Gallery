@@ -41,7 +41,7 @@ jobs:
 
       - name: Build versioned Debug APK
         run: |
-          VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          VERSION_NAME="1.0.54"
           ./gradlew :app:assembleDebug \
             -PappVersionName="$VERSION_NAME" \
             -PappVersionCode="${GITHUB_RUN_NUMBER}" --stacktrace
@@ -50,20 +50,23 @@ jobs:
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: omni-gallery-v1.0.${{ github.run_number }}-debug
-          path: Omni-Gallery-v1.0.${{ github.run_number }}-debug.apk
+          name: omni-gallery-v1.0.54-debug
+          path: Omni-Gallery-v1.0.54-debug.apk
           if-no-files-found: error
 
-      # Only successful pushes to main publish a release.
-      # Pull requests and manual runs build/test but do not publish.
-      - name: Publish automatic GitHub Release
-        if: false # Temporarily paused until crop workflow is verified
+      # Publish only for this explicitly marked commit; ordinary pushes do not release.
+      - name: Publish GitHub pre-release
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-prerelease]')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
+          tag_name: v1.0.54
           target_commitish: ${{ github.sha }}
-          name: Omni Gallery v1.0.${{ github.run_number }}
-          generate_release_notes: true
-          files: Omni-Gallery-v1.0.${{ github.run_number }}-debug.apk
+          name: Omni Gallery v1.0.54 (Testing)
+          body: |
+            Testing pre-release for Omni Gallery v1.0.54.
+
+            This is a debug-signed APK for device testing, not a stable production release.
+            Private Vault encryption and other security/audit work remain pending.
+          files: Omni-Gallery-v1.0.54-debug.apk
           draft: false
-          prerelease: false
+          prerelease: true
