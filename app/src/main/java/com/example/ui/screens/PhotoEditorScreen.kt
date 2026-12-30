@@ -615,6 +615,14 @@ fun PhotoEditorScreen(
                             beginSliderEdit()
                             previewSliderEdit(editorState.copy(vignette = it))
                         }, onChangeFinished = { finishSliderEdit() })
+                        AdjustSlider("Blur", editorState.blur, 0f..100f, onChange = {
+                            beginSliderEdit()
+                            previewSliderEdit(editorState.copy(blur = it))
+                        }, onChangeFinished = { finishSliderEdit() })
+                        AdjustSlider("Sharpen", editorState.sharpen, 0f..100f, onChange = {
+                            beginSliderEdit()
+                            previewSliderEdit(editorState.copy(sharpen = it))
+                        }, onChangeFinished = { finishSliderEdit() })
                     }
 
                     EditorTool.FILTERS -> {
