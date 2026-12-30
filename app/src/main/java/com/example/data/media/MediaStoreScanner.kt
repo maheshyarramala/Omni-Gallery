@@ -83,33 +83,35 @@ class MediaStoreScanner(
         val scanned = ArrayList<PhotoMetadataEntity>(512)
         val albumsMap = LinkedHashMap<Long, AlbumEntity>()
 
-        // Images
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        // A partial Android 14+ photo selection is not a complete library snapshot.
+        // Track each collection query independently so a denied/failed query never
+        // causes records from an inaccessible collection to be deleted.
+        val canQueryImages = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             hasPermission(Manifest.permission.READ_MEDIA_IMAGES) ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
                 hasPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED))
-        ) {
+        val canQueryVideos = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            hasPermission(Manifest.permission.READ_MEDIA_VIDEO) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                hasPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED))
+
+        val imagesQuerySucceeded = if (canQueryImages) {
             queryCollection(
                 collectionUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 isVideo = false,
                 outItems = scanned,
                 outAlbums = albumsMap
             )
-        }
+        } else false
 
-        // Videos
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            hasPermission(Manifest.permission.READ_MEDIA_VIDEO) ||
-            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-                hasPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED))
-        ) {
+        val videosQuerySucceeded = if (canQueryVideos) {
             queryCollection(
                 collectionUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 isVideo = true,
                 outItems = scanned,
                 outAlbums = albumsMap
             )
-        }
+        } else false
 
         // Upsert in chunks for 50,000+ photo libraries without exhausting memory/SQLite limits
         scanned.chunked(500).forEach { chunk ->
@@ -119,13 +121,22 @@ class MediaStoreScanner(
             albumDao.insertAlbumsIgnore(albumsMap.values.toList())
         }
 
-        // Prune removed device media IDs gracefully while keeping local imports
-        val liveIds = scanned.mapTo(HashSet(scanned.size)) { it.id }
-        val existingDeviceIds = mediaDao.getAllDeviceMediaIds()
-        val staleIds = existingDeviceIds.filterNot { it in liveIds }
-        if (staleIds.isNotEmpty()) {
-            staleIds.chunked(400).forEach { chunk ->
-                mediaDao.deleteByIds(chunk)
+        // Only a successful FULL-access scan of both collections is authoritative.
+        // Never prune on partial selection, missing collection permission, null cursors,
+        // or provider errors: doing so would silently erase the user's saved metadata.
+        val isCompleteLibrarySnapshot =
+            checkMediaAccess() == MediaAccessLevel.FULL &&
+                canQueryImages && canQueryVideos &&
+                imagesQuerySucceeded && videosQuerySucceeded
+
+        if (isCompleteLibrarySnapshot) {
+            val liveIds = scanned.mapTo(HashSet(scanned.size)) { it.id }
+            val existingDeviceIds = mediaDao.getAllDeviceMediaIds()
+            val staleIds = existingDeviceIds.filterNot { it in liveIds }
+            if (staleIds.isNotEmpty()) {
+                staleIds.chunked(400).forEach { chunk ->
+                    mediaDao.deleteByIds(chunk)
+                }
             }
         }
 
@@ -137,7 +148,7 @@ class MediaStoreScanner(
         isVideo: Boolean,
         outItems: MutableList<PhotoMetadataEntity>,
         outAlbums: MutableMap<Long, AlbumEntity>
-    ) {
+    ): Boolean {
         val projection = buildList {
             add(MediaStore.MediaColumns._ID)
             add(MediaStore.MediaColumns.DISPLAY_NAME)
@@ -163,8 +174,10 @@ class MediaStoreScanner(
 
         val sortOrder = "${MediaStore.MediaColumns.DATE_TAKEN} DESC, ${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
 
-        runCatching {
-            context.contentResolver.query(collectionUri, projection, null, null, sortOrder)?.use { cursor ->
+        return runCatching {
+            val cursor = context.contentResolver.query(collectionUri, projection, null, null, sortOrder)
+                ?: return false
+            cursor.use { cursor ->
                 val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                 val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                 val mimeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
@@ -246,7 +259,8 @@ class MediaStoreScanner(
                     }
                 }
             }
-        }
+            true
+        }.getOrDefault(false)
     }
 
     suspend fun importPickedUris(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
