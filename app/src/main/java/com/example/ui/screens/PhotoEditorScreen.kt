@@ -529,34 +529,34 @@ fun PhotoEditorScreen(
                     }
 
                     EditorTool.ADJUST -> {
-                        AdjustSlider("Bright", editorState.brightness, -80f..80f) {
+                        AdjustSlider("Bright", editorState.brightness, -80f..80f, onChange = {
                             beginSliderEdit()
                             previewSliderEdit(editorState.copy(brightness = it))
-                        }, onChangeFinished = { finishSliderEdit() }
-                        AdjustSlider("Contrast", editorState.contrast, 0.5f..1.8f) {
+                        }, onChangeFinished = { finishSliderEdit() })
+                        AdjustSlider("Contrast", editorState.contrast, 0.5f..1.8f, onChange = {
                             beginSliderEdit()
                             previewSliderEdit(editorState.copy(contrast = it))
-                        }, onChangeFinished = { finishSliderEdit() }
-                        AdjustSlider("Saturate", editorState.saturation, 0f..2f) {
+                        }, onChangeFinished = { finishSliderEdit() })
+                        AdjustSlider("Saturate", editorState.saturation, 0f..2f, onChange = {
                             beginSliderEdit()
                             previewSliderEdit(editorState.copy(saturation = it))
-                        }, onChangeFinished = { finishSliderEdit() }
-                        AdjustSlider("Exposure", editorState.exposure, -2f..2f) {
+                        }, onChangeFinished = { finishSliderEdit() })
+                        AdjustSlider("Exposure", editorState.exposure, -2f..2f, onChange = {
                             beginSliderEdit()
                             previewSliderEdit(editorState.copy(exposure = it))
-                        }, onChangeFinished = { finishSliderEdit() }
-                        AdjustSlider("Warmth", editorState.warmth, -100f..100f) {
+                        }, onChangeFinished = { finishSliderEdit() })
+                        AdjustSlider("Warmth", editorState.warmth, -100f..100f, onChange = {
                             beginSliderEdit()
                             previewSliderEdit(editorState.copy(warmth = it))
-                        }, onChangeFinished = { finishSliderEdit() }
-                        AdjustSlider("Tint", editorState.tint, -100f..100f) {
+                        }, onChangeFinished = { finishSliderEdit() })
+                        AdjustSlider("Tint", editorState.tint, -100f..100f, onChange = {
                             beginSliderEdit()
                             previewSliderEdit(editorState.copy(tint = it))
-                        }, onChangeFinished = { finishSliderEdit() }
-                        AdjustSlider("Vignette", editorState.vignette, 0f..100f) {
+                        }, onChangeFinished = { finishSliderEdit() })
+                        AdjustSlider("Vignette", editorState.vignette, 0f..100f, onChange = {
                             beginSliderEdit()
                             previewSliderEdit(editorState.copy(vignette = it))
-                        }, onChangeFinished = { finishSliderEdit() }
+                        }, onChangeFinished = { finishSliderEdit() })
                     }
 
                     EditorTool.FILTERS -> {
