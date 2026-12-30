@@ -110,7 +110,8 @@ class MediaFileOperations(private val context: Context) {
                     val values = ContentValues().apply {
                         put(MediaStore.MediaColumns.DISPLAY_NAME, newDisplayName)
                     }
-                    context.contentResolver.update(uri, values, null, null)
+                    val updatedRows = context.contentResolver.update(uri, values, null, null)
+                    check(updatedRows > 0) { "Media item was not found or could not be renamed" }
                 }
                 newDisplayName
             }
@@ -169,30 +170,38 @@ class MediaFileOperations(private val context: Context) {
             val destUri = context.contentResolver.insert(collection, values)
                 ?: throw IllegalStateException("Could not create destination media entry")
 
-            context.contentResolver.openInputStream(sourceUri)?.use { input ->
-                context.contentResolver.openOutputStream(destUri)?.use { output ->
-                    input.copyTo(output, bufferSize = 64 * 1024)
-                } ?: throw IllegalStateException("Could not open destination output stream")
-            } ?: throw IllegalStateException("Could not open source input stream")
+            try {
+                context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                    context.contentResolver.openOutputStream(destUri)?.use { output ->
+                        input.copyTo(output, bufferSize = 64 * 1024)
+                    } ?: throw IllegalStateException("Could not open destination output stream")
+                } ?: throw IllegalStateException("Could not open source input stream")
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-                context.contentResolver.update(destUri, done, null, null)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                    val publishedRows = context.contentResolver.update(destUri, done, null, null)
+                    check(publishedRows > 0) { "Could not publish copied media" }
+                }
+
+                val rawId = destUri.lastPathSegment?.toLongOrNull()
+                    ?: throw IllegalStateException("Could not determine copied media ID")
+                val newId = if (media.isVideo) rawId or MediaStoreScanner.VIDEO_ID_BIT else rawId
+                val now = System.currentTimeMillis()
+                media.copy(
+                    id = newId,
+                    contentUri = destUri.toString(),
+                    relativePath = relativePath,
+                    bucketName = safeFolder,
+                    bucketId = safeFolder.lowercase().hashCode().toLong(),
+                    dateAdded = now,
+                    dateModified = now,
+                    isLocalImport = false
+                )
+            } catch (error: Throwable) {
+                // Remove incomplete destination rows so failed copies do not leave ghost media.
+                runCatching { context.contentResolver.delete(destUri, null, null) }
+                throw error
             }
-
-            val rawId = destUri.lastPathSegment?.toLongOrNull() ?: System.currentTimeMillis()
-            val newId = if (media.isVideo) rawId or MediaStoreScanner.VIDEO_ID_BIT else rawId
-            val now = System.currentTimeMillis()
-            media.copy(
-                id = newId,
-                contentUri = destUri.toString(),
-                relativePath = relativePath,
-                bucketName = safeFolder,
-                bucketId = safeFolder.lowercase().hashCode().toLong(),
-                dateAdded = now,
-                dateModified = now,
-                isLocalImport = false
-            )
         }
     }
 
@@ -236,18 +245,29 @@ class MediaFileOperations(private val context: Context) {
 
     private fun createExifStrippedCacheUri(sourceUri: Uri, displayName: String): Uri? = runCatching {
         val cacheDir = File(context.cacheDir, "shared_media").apply { mkdirs() }
-        val baseName = displayName.substringBeforeLast('.').ifBlank { "photo" }
+        val baseName = displayName.substringBeforeLast('.')
+            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            .take(80)
+            .ifBlank { "photo" }
         val outFile = File(cacheDir, "${baseName}_clean_${System.currentTimeMillis()}.jpg")
         val bitmap = context.contentResolver.openInputStream(sourceUri)?.use { input ->
             BitmapFactory.decodeStream(input)
         } ?: return null
 
-        FileOutputStream(outFile).use { fos ->
-            // Re-encoding bitmap completely strips EXIF, GPS, camera make/model, and timestamps
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+        try {
+            FileOutputStream(outFile).use { fos ->
+                // Re-encoding bitmap completely strips EXIF, GPS, camera make/model, and timestamps.
+                check(bitmap.compress(Bitmap.CompressFormat.JPEG, 92, fos)) {
+                    "Could not encode EXIF-free shared image"
+                }
+            }
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+        } catch (error: Throwable) {
+            outFile.delete()
+            throw error
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
         }
-        bitmap.recycle()
-        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
     }.getOrNull()
 
     fun openWithExternalApp(media: PhotoMetadataEntity) {
@@ -266,8 +286,11 @@ class MediaFileOperations(private val context: Context) {
             val bitmap = context.contentResolver.openInputStream(uri)?.use { input ->
                 BitmapFactory.decodeStream(input)
             } ?: throw IllegalStateException("Could not decode image")
-            WallpaperManager.getInstance(context).setBitmap(bitmap)
-            bitmap.recycle()
+            try {
+                WallpaperManager.getInstance(context).setBitmap(bitmap)
+            } finally {
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
         }
     }
 }
