@@ -1,0 +1,297 @@
+package com.example.data.media
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+enum class EditorFilter(val label: String) {
+    NONE("Original"),
+    VIVID("Vivid"),
+    BW("B&W"),
+    SEPIA("Sepia"),
+    WARM("Warm"),
+    COOL("Cool"),
+    CONTRAST("Punch"),
+    FADE("Fade")
+}
+
+enum class CropAspectRatio(val label: String, val ratio: Float?) {
+    FREE("Full", null),
+    SQUARE("1:1", 1f),
+    FOUR_THREE("4:3", 4f / 3f),
+    THREE_TWO("3:2", 3f / 2f),
+    SIXTEEN_NINE("16:9", 16f / 9f)
+}
+
+data class DrawStroke(
+    val points: List<Offset>, // Normalized 0..1 relative to image dimensions
+    val color: Color,
+    val strokeWidthFraction: Float
+)
+
+data class EditorTransformState(
+    val rotationDegrees: Int = 0,
+    val flipHorizontal: Boolean = false,
+    val flipVertical: Boolean = false,
+    val cropRatio: CropAspectRatio = CropAspectRatio.FREE,
+    val brightness: Float = 0f,     // -100..100
+    val contrast: Float = 1f,       // 0.5..1.8
+    val saturation: Float = 1f,     // 0..2
+    val filter: EditorFilter = EditorFilter.NONE,
+    val resizeScale: Float = 1f,    // 0.25..1.0
+    val strokes: List<DrawStroke> = emptyList()
+)
+
+object ImageEditorProcessor {
+
+    fun buildCombinedColorMatrix(
+        brightness: Float,
+        contrast: Float,
+        saturation: Float,
+        filter: EditorFilter
+    ): ColorMatrix {
+        val result = ColorMatrix()
+
+        // Saturation
+        val satMatrix = ColorMatrix().apply { setSaturation(saturation) }
+        result.postConcat(satMatrix)
+
+        // Contrast + Brightness
+        val translate = brightness * 1.5f + (1f - contrast) * 128f
+        val bcMatrix = ColorMatrix(
+            floatArrayOf(
+                contrast, 0f, 0f, 0f, translate,
+                0f, contrast, 0f, 0f, translate,
+                0f, 0f, contrast, 0f, translate,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        result.postConcat(bcMatrix)
+
+        // Preset filter
+        val filterMatrix = when (filter) {
+            EditorFilter.NONE -> null
+            EditorFilter.VIVID -> ColorMatrix().apply { setSaturation(1.45f) }
+            EditorFilter.BW -> ColorMatrix().apply { setSaturation(0f) }
+            EditorFilter.SEPIA -> ColorMatrix(
+                floatArrayOf(
+                    0.393f, 0.769f, 0.189f, 0f, 0f,
+                    0.349f, 0.686f, 0.168f, 0f, 0f,
+                    0.272f, 0.534f, 0.131f, 0f, 0f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            EditorFilter.WARM -> ColorMatrix(
+                floatArrayOf(
+                    1.12f, 0f, 0f, 0f, 14f,
+                    0f, 1.03f, 0f, 0f, 4f,
+                    0f, 0f, 0.88f, 0f, -10f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            EditorFilter.COOL -> ColorMatrix(
+                floatArrayOf(
+                    0.90f, 0f, 0f, 0f, -8f,
+                    0f, 1.02f, 0f, 0f, 4f,
+                    0f, 0f, 1.15f, 0f, 16f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            EditorFilter.CONTRAST -> ColorMatrix(
+                floatArrayOf(
+                    1.32f, 0f, 0f, 0f, -32f,
+                    0f, 1.32f, 0f, 0f, -32f,
+                    0f, 0f, 1.32f, 0f, -32f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            EditorFilter.FADE -> ColorMatrix(
+                floatArrayOf(
+                    0.85f, 0f, 0f, 0f, 28f,
+                    0f, 0.85f, 0f, 0f, 26f,
+                    0f, 0f, 0.82f, 0f, 32f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        }
+        if (filterMatrix != null) {
+            result.postConcat(filterMatrix)
+        }
+        return result
+    }
+
+    suspend fun loadSampledBitmap(context: Context, uri: Uri, maxDim: Int = 1800): Bitmap? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, boundsOpts)
+                }
+                var sample = 1
+                while (boundsOpts.outWidth / sample > maxDim || boundsOpts.outHeight / sample > maxDim) {
+                    sample *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, decodeOpts)
+                }
+            }.getOrNull()
+        }
+
+    suspend fun renderAndSaveEditedCopy(
+        context: Context,
+        sourceUri: Uri,
+        originalDisplayName: String,
+        state: EditorTransformState,
+        format: String = "JPEG",
+        quality: Int = 92
+    ): Result<Uri> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = loadSampledBitmap(context, sourceUri, maxDim = 2560)
+                ?: throw IllegalStateException("Could not decode image for editing")
+
+            // 1. Apply rotation & flips
+            val matrix = Matrix().apply {
+                postRotate(state.rotationDegrees.toFloat())
+                postScale(
+                    if (state.flipHorizontal) -1f else 1f,
+                    if (state.flipVertical) -1f else 1f
+                )
+            }
+            val transformed = Bitmap.createBitmap(base, 0, 0, base.width, base.height, matrix, true)
+            if (transformed !== base) base.recycle()
+
+            // 2. Apply crop aspect ratio (centered)
+            val cropped = state.cropRatio.ratio?.let { targetRatio ->
+                val w = transformed.width
+                val h = transformed.height
+                val currentRatio = w.toFloat() / h.toFloat()
+                val cropW: Int
+                val cropH: Int
+                if (currentRatio > targetRatio) {
+                    cropH = h
+                    cropW = (h * targetRatio).toInt().coerceIn(1, w)
+                } else {
+                    cropW = w
+                    cropH = (w / targetRatio).toInt().coerceIn(1, h)
+                }
+                val x = (w - cropW) / 2
+                val y = (h - cropH) / 2
+                val out = Bitmap.createBitmap(transformed, x, y, cropW, cropH)
+                if (out !== transformed) transformed.recycle()
+                out
+            } ?: transformed
+
+            // 3. Apply resize scale
+            val finalW = (cropped.width * state.resizeScale).toInt().coerceAtLeast(100)
+            val finalH = (cropped.height * state.resizeScale).toInt().coerceAtLeast(100)
+            val resultBitmap = Bitmap.createBitmap(finalW, finalH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(resultBitmap)
+
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                colorFilter = ColorMatrixColorFilter(
+                    buildCombinedColorMatrix(
+                        brightness = state.brightness,
+                        contrast = state.contrast,
+                        saturation = state.saturation,
+                        filter = state.filter
+                    )
+                )
+            }
+            val dstRect = android.graphics.Rect(0, 0, finalW, finalH)
+            canvas.drawBitmap(cropped, null, dstRect, paint)
+            cropped.recycle()
+
+            // 4. Draw freehand strokes
+            state.strokes.forEach { stroke ->
+                if (stroke.points.size >= 2) {
+                    val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = stroke.color.toArgb()
+                        style = Paint.Style.STROKE
+                        strokeCap = Paint.Cap.ROUND
+                        strokeJoin = Paint.Join.ROUND
+                        strokeWidth = (stroke.strokeWidthFraction * minOf(finalW, finalH)).coerceAtLeast(3f)
+                    }
+                    val path = Path().apply {
+                        val first = stroke.points.first()
+                        moveTo(first.x * finalW, first.y * finalH)
+                        for (i in 1 until stroke.points.size) {
+                            val p = stroke.points[i]
+                            lineTo(p.x * finalW, p.y * finalH)
+                        }
+                    }
+                    canvas.drawPath(path, strokePaint)
+                }
+            }
+
+            // 5. Save edited copy to Pictures/TagVault Edited (original preserved!)
+            val ext = when (format.uppercase()) {
+                "PNG" -> "png"
+                "WEBP" -> "webp"
+                else -> "jpg"
+            }
+            val mime = when (format.uppercase()) {
+                "PNG" -> "image/png"
+                "WEBP" -> "image/webp"
+                else -> "image/jpeg"
+            }
+            val compressFormat = when (format.uppercase()) {
+                "PNG" -> Bitmap.CompressFormat.PNG
+                "WEBP" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                    @Suppress("DEPRECATION")
+                    Bitmap.CompressFormat.WEBP
+                }
+                else -> Bitmap.CompressFormat.JPEG
+            }
+            val cleanBase = originalDisplayName.substringBeforeLast('.').ifBlank { "photo" }
+            val outName = "${cleanBase}_edited_${System.currentTimeMillis()}.$ext"
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, outName)
+                put(MediaStore.Images.Media.MIME_TYPE, mime)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/TagVault Edited/")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            val destUri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Could not save edited image to MediaStore")
+
+            context.contentResolver.openOutputStream(destUri)?.use { out ->
+                resultBitmap.compress(compressFormat, quality.coerceIn(50, 100), out)
+            } ?: throw IllegalStateException("Failed to write edited image bytes")
+
+            resultBitmap.recycle()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                context.contentResolver.update(
+                    destUri,
+                    ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) },
+                    null,
+                    null
+                )
+            }
+            destUri
+        }
+    }
+}

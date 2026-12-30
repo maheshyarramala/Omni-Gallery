@@ -1,0 +1,6 @@
+{
+  "name": "TagVault Gallery",
+  "description": "Offline-first Android photo and video gallery inspired by Fossify Gallery with smart multi-tag organization, instant AND/OR tag search, built-in photo editor, video player, recycle bin, and private vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

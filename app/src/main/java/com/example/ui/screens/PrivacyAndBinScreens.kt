@@ -1,0 +1,374 @@
+package com.example.ui.screens
+
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.R
+import com.example.data.db.RecycleBinEntity
+import com.example.data.model.MediaItemUi
+import com.example.data.prefs.LockMethod
+import com.example.ui.GalleryViewModel
+import com.example.ui.components.ConfirmActionDialog
+import com.example.ui.components.EmptyStateView
+import com.example.ui.components.MediaGridItem
+import com.example.ui.components.formatDateTime
+import com.example.ui.components.formatFileSize
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RecycleBinScreen(
+    viewModel: GalleryViewModel,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val items by viewModel.recycleBinItems.collectAsStateWithLifecycle()
+    var showEmptyConfirm by remember { mutableStateOf(false) }
+    var itemToDelete by remember { mutableStateOf<RecycleBinEntity?>(null) }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        TopAppBar(
+            title = {
+                Column {
+                    Text("Recycle Bin", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        text = "${items.size} deleted item${if (items.size == 1) "" else "s"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+            },
+            actions = {
+                if (items.isNotEmpty()) {
+                    TextButton(
+                        onClick = { viewModel.restoreFromRecycleBin(items.map { it.mediaId }) },
+                        modifier = Modifier.testTag("recycle_restore_all_button")
+                    ) {
+                        Text("Restore All")
+                    }
+                    IconButton(
+                        onClick = { showEmptyConfirm = true },
+                        modifier = Modifier.testTag("recycle_empty_button")
+                    ) {
+                        Icon(Icons.Outlined.DeleteSweep, contentDescription = "Empty recycle bin", tint = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        )
+
+        if (items.isEmpty()) {
+            EmptyStateView(
+                icon = Icons.Outlined.DeleteSweep,
+                title = "Recycle Bin is empty",
+                subtitle = stringResource(R.string.recycle_bin_empty)
+            )
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(items, key = { it.mediaId }) { entry ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(10.dp)
+                        ) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(Uri.parse(entry.originalUri))
+                                    .size(180)
+                                    .build(),
+                                contentDescription = entry.displayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = entry.displayName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${formatFileSize(entry.sizeBytes)} • Deleted ${formatDateTime(entry.deletedAt)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.restoreFromRecycleBin(listOf(entry.mediaId)) },
+                                modifier = Modifier.testTag("restore_item_${entry.mediaId}")
+                            ) {
+                                Icon(Icons.Filled.Restore, contentDescription = "Restore", tint = MaterialTheme.colorScheme.primary)
+                            }
+                            IconButton(onClick = { itemToDelete = entry }) {
+                                Icon(Icons.Filled.DeleteForever, contentDescription = "Delete permanently", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEmptyConfirm) {
+        ConfirmActionDialog(
+            title = "Empty Recycle Bin?",
+            message = "All ${items.size} item${if (items.size == 1) "" else "s"} will be permanently deleted and cannot be recovered.",
+            confirmLabel = "Empty Bin",
+            onConfirm = {
+                showEmptyConfirm = false
+                viewModel.emptyRecycleBin()
+            },
+            onDismiss = { showEmptyConfirm = false }
+        )
+    }
+
+    itemToDelete?.let { entry ->
+        ConfirmActionDialog(
+            title = "Delete permanently?",
+            message = "\"${entry.displayName}\" will be permanently removed from your device.",
+            confirmLabel = "Delete",
+            onConfirm = {
+                itemToDelete = null
+                viewModel.permanentlyDeleteRecycled(listOf(entry))
+            },
+            onDismiss = { itemToDelete = null }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PrivateVaultScreen(
+    viewModel: GalleryViewModel,
+    onBack: () -> Unit,
+    onOpenMedia: (MediaItemUi, List<Long>) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val isVaultUnlocked by viewModel.isVaultUnlocked.collectAsStateWithLifecycle()
+    val privateItems by viewModel.privateVaultItems.collectAsStateWithLifecycle()
+    val orderedIds = remember(privateItems) { privateItems.map { it.id } }
+
+    if (settings.appLockEnabled && settings.lockMethod != LockMethod.NONE && !isVaultUnlocked) {
+        LockScreen(
+            title = "Private Vault",
+            subtitle = "Authenticate to view locked photos and videos",
+            method = settings.lockMethod,
+            expectedHash = settings.lockSecretHash,
+            salt = settings.lockSalt,
+            biometricEnabled = settings.biometricEnabled,
+            onUnlockSuccess = { viewModel.unlockVault() },
+            onCancel = onBack
+        )
+        return
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        TopAppBar(
+            title = {
+                Column {
+                    Text("Private Vault", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        text = "${privateItems.size} locked item${if (privateItems.size == 1) "" else "s"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            navigationIcon = {
+                IconButton(onClick = {
+                    viewModel.lockVault()
+                    onBack()
+                }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+            },
+            actions = {
+                if (privateItems.isNotEmpty()) {
+                    IconButton(onClick = { viewModel.setMediaPrivate(orderedIds, false) }) {
+                        Icon(Icons.Filled.LockOpen, contentDescription = "Unlock all to gallery")
+                    }
+                }
+            }
+        )
+
+        if (privateItems.isEmpty()) {
+            EmptyStateView(
+                icon = Icons.Outlined.Lock,
+                title = "Vault is empty",
+                subtitle = stringResource(R.string.private_vault_empty)
+            )
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(settings.gridColumns),
+                contentPadding = PaddingValues(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(privateItems, key = { it.id }) { item ->
+                    MediaGridItem(
+                        item = item,
+                        isSelected = false,
+                        selectionMode = false,
+                        onClick = { onOpenMedia(item, orderedIds) },
+                        onLongClick = { viewModel.setMediaPrivate(listOf(item.id), false) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HiddenFoldersScreen(
+    viewModel: GalleryViewModel,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val albums by viewModel.allAlbumsIncludingHidden.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+
+    Column(modifier = modifier.fillMaxSize()) {
+        TopAppBar(
+            title = { Text("Hidden & Excluded Folders", style = MaterialTheme.typography.titleLarge) },
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+            }
+        )
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(14.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Temporarily show hidden folders", style = MaterialTheme.typography.titleSmall)
+                    Text("Includes hidden folders in Photos and Albums views", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = settings.showHiddenFolders,
+                    onCheckedChange = { viewModel.setShowHiddenFolders(it) }
+                )
+            }
+        }
+        LazyColumn(
+            contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            items(albums, key = { it.bucketId }) { album ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(album.name, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = buildString {
+                                    append("${album.itemCount} items")
+                                    if (album.isHidden) append(" • Hidden")
+                                    if (album.isExcluded) append(" • Excluded")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { viewModel.setAlbumHidden(album.bucketId, !album.isHidden) }) {
+                            Icon(
+                                imageVector = if (album.isHidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (album.isHidden) "Unhide folder" else "Hide folder",
+                                tint = if (album.isHidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(onClick = { viewModel.setAlbumExcluded(album.bucketId, !album.isExcluded) }) {
+                            Text(if (album.isExcluded) "Include" else "Exclude")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
