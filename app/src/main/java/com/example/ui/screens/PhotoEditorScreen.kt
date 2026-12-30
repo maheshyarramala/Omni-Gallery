@@ -283,11 +283,12 @@ fun PhotoEditorScreen(
                         .aspectRatio(displayRatio.coerceIn(0.4f, 2.5f))
                         .clip(RoundedCornerShape(6.dp))
                         .background(Color.Black)
-                        .pointerInput(activeTool, editorState.cropRect) {
-                            if (activeTool != EditorTool.TRANSFORM) return@pointerInput
+                        .pointerInput(activeTool, editorState.cropRect, showOriginalPreview) {
+                            if (activeTool != EditorTool.TRANSFORM || showOriginalPreview) return@pointerInput
                             var dragMode = "move"
                             detectDragGestures(
                                 onDragStart = { start ->
+                                    beginSliderEdit()
                                     val rect = editorState.cropRect
                                     val px = start.x / size.width.coerceAtLeast(1).toFloat()
                                     val py = start.y / size.height.coerceAtLeast(1).toFloat()
@@ -334,12 +335,14 @@ fun PhotoEditorScreen(
                                             old.copy(left = left, top = top, right = left + width, bottom = top + height)
                                         }
                                     }
-                                    updateEditorState(editorState.copy(cropRect = next.clamped()))
-                                }
+                                    previewSliderEdit(editorState.copy(cropRect = next.clamped()))
+                                },
+                                onDragEnd = { finishSliderEdit() },
+                                onDragCancel = { finishSliderEdit() }
                             )
                         }
-                        .pointerInput(activeTool, brushColor, brushSizeFraction) {
-                            if (activeTool != EditorTool.DRAW) return@pointerInput
+                        .pointerInput(activeTool, brushColor, brushSizeFraction, showOriginalPreview) {
+                            if (activeTool != EditorTool.DRAW || showOriginalPreview) return@pointerInput
                             detectDragGestures(
                                 onDragStart = { start ->
                                     activeStrokePoints.clear()
