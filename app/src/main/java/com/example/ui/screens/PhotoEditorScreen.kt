@@ -361,7 +361,7 @@ fun PhotoEditorScreen(
                     Spacer(Modifier.width(4.dp))
                     Text("Save Copy")
                 }
-
+            }
         }
 
         // Canvas Preview Area
