@@ -114,54 +114,85 @@ internal fun applyBlurAndSharpen(source: Bitmap, blur: Float, sharpen: Float): B
 
     val width = source.width
     val height = source.height
-    val count = width * height
-    val original = IntArray(count)
-    source.getPixels(original, 0, width, 0, 0, width, height)
-    val horizontal = IntArray(count)
-    val blurred = IntArray(count)
-    val radius = if (blurAmount > 0f || sharpenAmount > 0f) {
-        (1 + (blurAmount * 9f).toInt()).coerceIn(1, 10)
-    } else 1
+    if (width <= 0 || height <= 0) return source
 
-    fun channel(pixel: Int, shift: Int) = (pixel shr shift) and 0xff
-    // Separable box blur keeps the work linear in the number of pixels.
+    // Keep only one full-frame working buffer. The previous implementation held
+    // four full-size IntArrays at once, which could consume over 100 MB for a
+    // 2560x2560 export in addition to the source and destination bitmaps.
+    val horizontal = IntArray(width * height)
+    val sourceRow = IntArray(width)
+    val outputRow = IntArray(width)
+    val radius = (1 + (blurAmount * 9f).toInt()).coerceIn(1, 10)
+
+    fun channel(pixel: Int, shift: Int) = (pixel ushr shift) and 0xff
+
+    // Horizontal pass: read one source row at a time.
     for (y in 0 until height) {
+        source.getPixels(sourceRow, 0, width, 0, y, width, 1)
+        val rowOffset = y * width
         for (x in 0 until width) {
-            var a = 0; var r = 0; var g = 0; var b = 0; var samples = 0
+            var a = 0
+            var r = 0
+            var g = 0
+            var b = 0
+            var samples = 0
             for (dx in -radius..radius) {
-                val sx = (x + dx).coerceIn(0, width - 1)
-                val p = original[y * width + sx]
-                a += channel(p, 24); r += channel(p, 16); g += channel(p, 8); b += channel(p, 0); samples++
+                val pixel = sourceRow[(x + dx).coerceIn(0, width - 1)]
+                a += channel(pixel, 24)
+                r += channel(pixel, 16)
+                g += channel(pixel, 8)
+                b += channel(pixel, 0)
+                samples++
             }
-            horizontal[y * width + x] = (a / samples shl 24) or (r / samples shl 16) or (g / samples shl 8) or (b / samples)
-        }
-    }
-    for (y in 0 until height) {
-        for (x in 0 until width) {
-            var a = 0; var r = 0; var g = 0; var b = 0; var samples = 0
-            for (dy in -radius..radius) {
-                val sy = (y + dy).coerceIn(0, height - 1)
-                val p = horizontal[sy * width + x]
-                a += channel(p, 24); r += channel(p, 16); g += channel(p, 8); b += channel(p, 0); samples++
-            }
-            blurred[y * width + x] = (a / samples shl 24) or (r / samples shl 16) or (g / samples shl 8) or (b / samples)
+            horizontal[rowOffset + x] =
+                ((a / samples) shl 24) or ((r / samples) shl 16) or
+                ((g / samples) shl 8) or (b / samples)
         }
     }
 
-    val output = IntArray(count)
-    for (i in 0 until count) {
-        val src = original[i]
-        val soft = blurred[i]
-        fun mix(shift: Int): Int {
-            val base = channel(src, shift).toFloat()
-            val low = channel(soft, shift).toFloat()
-            val value = base * (1f - blurAmount) + low * blurAmount + (base - low) * sharpenAmount
-            return value.toInt().coerceIn(0, 255)
+    val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    try {
+        // Vertical pass and final blend. Read original rows directly from the
+        // source bitmap, so no second full-frame source/output array is needed.
+        for (y in 0 until height) {
+            source.getPixels(sourceRow, 0, width, 0, y, width, 1)
+            for (x in 0 until width) {
+                var a = 0
+                var r = 0
+                var g = 0
+                var b = 0
+                var samples = 0
+                for (dy in -radius..radius) {
+                    val sy = (y + dy).coerceIn(0, height - 1)
+                    val pixel = horizontal[sy * width + x]
+                    a += channel(pixel, 24)
+                    r += channel(pixel, 16)
+                    g += channel(pixel, 8)
+                    b += channel(pixel, 0)
+                    samples++
+                }
+
+                val original = sourceRow[x]
+                val blurredR = r / samples
+                val blurredG = g / samples
+                val blurredB = b / samples
+                fun mix(shift: Int, blurred: Int): Int {
+                    val base = channel(original, shift).toFloat()
+                    val value = base * (1f - blurAmount) +
+                        blurred * blurAmount + (base - blurred) * sharpenAmount
+                    return value.toInt().coerceIn(0, 255)
+                }
+                outputRow[x] = (channel(original, 24) shl 24) or
+                    (mix(16, blurredR) shl 16) or
+                    (mix(8, blurredG) shl 8) or
+                    mix(0, blurredB)
+            }
+            output.setPixels(outputRow, 0, width, 0, y, width, 1)
         }
-        output[i] = (channel(src, 24) shl 24) or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
-    }
-    return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
-        it.setPixels(output, 0, width, 0, 0, width, height)
+        return output
+    } catch (error: Throwable) {
+        if (!output.isRecycled) output.recycle()
+        throw error
     }
 }
 
