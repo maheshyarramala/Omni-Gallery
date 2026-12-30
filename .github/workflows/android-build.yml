@@ -1,11 +1,10 @@
-name: Android Build & Tests
+name: Android Build, Test & Auto Release
 
 on:
   push:
-    branches: [ "main", "master" ]
-    tags: [ "v*" ]
+    branches: [ "main" ]
   pull_request:
-    branches: [ "main", "master" ]
+    branches: [ "main" ]
   workflow_dispatch:
 
 permissions:
@@ -25,52 +24,46 @@ jobs:
           distribution: 'temurin'
           cache: 'gradle'
 
-      # The project intentionally uses its custom debugConfig signing setup.
-      # Generate the standard Android debug identity on the ephemeral CI runner;
-      # debug.keystore is gitignored and is never committed.
+      # Generate the debug signing identity on the temporary CI runner.
+      # Never commit the debug keystore to the repository.
       - name: Generate CI debug keystore
         run: |
-          keytool -genkeypair -v \
-            -keystore debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -dname "CN=Android Debug,O=Android,C=US" \
+          keytool -genkeypair -v \\
+            -keystore debug.keystore \\
+            -storepass android \\
+            -alias androiddebugkey \\
+            -keypass android \\
+            -dname "CN=Android Debug,O=Android,C=US" \\
             -keyalg RSA -keysize 2048 -validity 10000
 
       - name: Run Unit & Robolectric Tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Build Debug APK
+      - name: Build versioned Debug APK
         run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            VERSION_NAME="${GITHUB_REF_NAME#v}"
-            ./gradlew :app:assembleDebug \
-              -PappVersionName="$VERSION_NAME" \
-              -PappVersionCode="${GITHUB_RUN_NUMBER}" --stacktrace
-          else
-            ./gradlew :app:assembleDebug --stacktrace
-          fi
-
-      - name: Prepare versioned APK
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          VERSION="${GITHUB_REF_NAME}"
-          cp app/build/outputs/apk/debug/*.apk "Omni-Gallery-${VERSION}-debug.apk"
+          VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          ./gradlew :app:assembleDebug \\
+            -PappVersionName="$VERSION_NAME" \\
+            -PappVersionCode="${GITHUB_RUN_NUMBER}" --stacktrace
+          cp app/build/outputs/apk/debug/*.apk "Omni-Gallery-v${VERSION_NAME}-debug.apk"
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: omni-gallery-debug-apk-${{ github.ref_name }}
-          path: app/build/outputs/apk/debug/*.apk
+          name: omni-gallery-v1.0.${{ github.run_number }}-debug
+          path: Omni-Gallery-v1.0.${{ github.run_number }}-debug.apk
           if-no-files-found: error
 
-      - name: Publish versioned GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+      # Only successful pushes to main publish a release.
+      # Pull requests and manual runs build/test but do not publish.
+      - name: Publish automatic GitHub Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          name: Omni Gallery ${{ github.ref_name }}
+          tag_name: v1.0.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: Omni Gallery v1.0.${{ github.run_number }}
           generate_release_notes: true
-          files: Omni-Gallery-${{ github.ref_name }}-debug.apk
+          files: Omni-Gallery-v1.0.${{ github.run_number }}-debug.apk
           draft: false
           prerelease: false
