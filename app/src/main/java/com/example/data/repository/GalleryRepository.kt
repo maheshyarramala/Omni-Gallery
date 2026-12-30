@@ -25,6 +25,7 @@ import com.example.data.prefs.SettingsDataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -81,7 +82,7 @@ class GalleryRepository(
                 )
             }
             .toList()
-    }
+    }.flowOn(Dispatchers.Default)
 
     val allAlbums: Flow<List<AlbumEntity>> = albumDao.observeAllAlbums()
     val tagsWithCounts: Flow<List<TagWithCount>> = tagDao.observeTagsWithCounts()
