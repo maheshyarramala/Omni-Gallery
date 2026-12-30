@@ -77,6 +77,8 @@ data class EditorTransformState(
     val warmth: Float = 0f,         // -100..100
     val tint: Float = 0f,           // -100..100
     val vignette: Float = 0f,       // 0..100
+    val blur: Float = 0f,           // 0..100
+    val sharpen: Float = 0f,        // 0..100
     val filter: EditorFilter = EditorFilter.NONE,
     val resizeScale: Float = 1f,    // 0.25..1.0
     val strokes: List<DrawStroke> = emptyList()
@@ -102,6 +104,65 @@ internal fun mapStrokeToCrop(
         },
         strokeWidthFraction = stroke.strokeWidthFraction * fullMinDimension / cropMinDimension
     )
+}
+
+
+internal fun applyBlurAndSharpen(source: Bitmap, blur: Float, sharpen: Float): Bitmap {
+    val blurAmount = blur.coerceIn(0f, 100f) / 100f
+    val sharpenAmount = sharpen.coerceIn(0f, 100f) / 100f * 1.5f
+    if (blurAmount <= 0f && sharpenAmount <= 0f) return source
+
+    val width = source.width
+    val height = source.height
+    val count = width * height
+    val original = IntArray(count)
+    source.getPixels(original, 0, width, 0, 0, width, height)
+    val horizontal = IntArray(count)
+    val blurred = IntArray(count)
+    val radius = if (blurAmount > 0f || sharpenAmount > 0f) {
+        (1 + (blurAmount * 9f).toInt()).coerceIn(1, 10)
+    } else 1
+
+    fun channel(pixel: Int, shift: Int) = (pixel shr shift) and 0xff
+    // Separable box blur keeps the work linear in the number of pixels.
+    for (y in 0 until height) {
+        for (x in 0 until width) {
+            var a = 0; var r = 0; var g = 0; var b = 0; var samples = 0
+            for (dx in -radius..radius) {
+                val sx = (x + dx).coerceIn(0, width - 1)
+                val p = original[y * width + sx]
+                a += channel(p, 24); r += channel(p, 16); g += channel(p, 8); b += channel(p, 0); samples++
+            }
+            horizontal[y * width + x] = (a / samples shl 24) or (r / samples shl 16) or (g / samples shl 8) or (b / samples)
+        }
+    }
+    for (y in 0 until height) {
+        for (x in 0 until width) {
+            var a = 0; var r = 0; var g = 0; var b = 0; var samples = 0
+            for (dy in -radius..radius) {
+                val sy = (y + dy).coerceIn(0, height - 1)
+                val p = horizontal[sy * width + x]
+                a += channel(p, 24); r += channel(p, 16); g += channel(p, 8); b += channel(p, 0); samples++
+            }
+            blurred[y * width + x] = (a / samples shl 24) or (r / samples shl 16) or (g / samples shl 8) or (b / samples)
+        }
+    }
+
+    val output = IntArray(count)
+    for (i in 0 until count) {
+        val src = original[i]
+        val soft = blurred[i]
+        fun mix(shift: Int): Int {
+            val base = channel(src, shift).toFloat()
+            val low = channel(soft, shift).toFloat()
+            val value = base * (1f - blurAmount) + low * blurAmount + (base - low) * sharpenAmount
+            return value.toInt().coerceIn(0, 255)
+        }
+        output[i] = (channel(src, 24) shl 24) or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
+    }
+    return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+        it.setPixels(output, 0, width, 0, 0, width, height)
+    }
 }
 
 object ImageEditorProcessor {
@@ -316,7 +377,9 @@ object ImageEditorProcessor {
                 )
             }
             val dstRect = android.graphics.Rect(0, 0, finalW, finalH)
-            canvas.drawBitmap(cropped, null, dstRect, paint)
+            val effectedBitmap = applyBlurAndSharpen(cropped, state.blur, state.sharpen)
+            canvas.drawBitmap(effectedBitmap, null, dstRect, paint)
+            if (effectedBitmap !== cropped && !effectedBitmap.isRecycled) effectedBitmap.recycle()
             if (state.vignette > 0f) {
                 val radius = kotlin.math.hypot(finalW.toDouble() / 2.0, finalH.toDouble() / 2.0).toFloat()
                 val vignettePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
