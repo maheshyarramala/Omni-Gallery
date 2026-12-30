@@ -37,7 +37,8 @@ enum class CropAspectRatio(val label: String, val ratio: Float?) {
     SQUARE("1:1", 1f),
     FOUR_THREE("4:3", 4f / 3f),
     THREE_TWO("3:2", 3f / 2f),
-    SIXTEEN_NINE("16:9", 16f / 9f)
+    SIXTEEN_NINE("16:9", 16f / 9f),
+    NINE_SIXTEEN("9:16", 9f / 16f)
 }
 
 data class DrawStroke(
@@ -46,11 +47,27 @@ data class DrawStroke(
     val strokeWidthFraction: Float
 )
 
+data class NormalizedCropRect(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 1f,
+    val bottom: Float = 1f
+) {
+    fun clamped(minSize: Float = 0.04f): NormalizedCropRect {
+        val l = left.coerceIn(0f, 1f - minSize)
+        val t = top.coerceIn(0f, 1f - minSize)
+        val r = right.coerceIn(l + minSize, 1f)
+        val b = bottom.coerceIn(t + minSize, 1f)
+        return NormalizedCropRect(l, t, r, b)
+    }
+}
+
 data class EditorTransformState(
     val rotationDegrees: Int = 0,
     val flipHorizontal: Boolean = false,
     val flipVertical: Boolean = false,
     val cropRatio: CropAspectRatio = CropAspectRatio.FREE,
+    val cropRect: NormalizedCropRect = NormalizedCropRect(),
     val brightness: Float = 0f,     // -100..100
     val contrast: Float = 1f,       // 0.5..1.8
     val saturation: Float = 1f,     // 0..2
@@ -218,26 +235,21 @@ object ImageEditorProcessor {
             val transformed = Bitmap.createBitmap(base, 0, 0, base.width, base.height, matrix, true)
             if (transformed !== base) base.recycle()
 
-            // 2. Apply crop aspect ratio (centered)
-            val cropped = state.cropRatio.ratio?.let { targetRatio ->
-                val w = transformed.width
-                val h = transformed.height
-                val currentRatio = w.toFloat() / h.toFloat()
-                val cropW: Int
-                val cropH: Int
-                if (currentRatio > targetRatio) {
-                    cropH = h
-                    cropW = (h * targetRatio).toInt().coerceIn(1, w)
-                } else {
-                    cropW = w
-                    cropH = (w / targetRatio).toInt().coerceIn(1, h)
-                }
-                val x = (w - cropW) / 2
-                val y = (h - cropH) / 2
-                val out = Bitmap.createBitmap(transformed, x, y, cropW, cropH)
-                if (out !== transformed) transformed.recycle()
-                out
-            } ?: transformed
+            // 2. Apply the exact crop rectangle selected in the preview.
+            // Coordinates are normalized against the EXIF-corrected, rotated image.
+            val crop = state.cropRect.clamped()
+            val cropLeft = (crop.left * transformed.width).toInt().coerceIn(0, transformed.width - 1)
+            val cropTop = (crop.top * transformed.height).toInt().coerceIn(0, transformed.height - 1)
+            val cropRight = (crop.right * transformed.width).toInt().coerceIn(cropLeft + 1, transformed.width)
+            val cropBottom = (crop.bottom * transformed.height).toInt().coerceIn(cropTop + 1, transformed.height)
+            val cropped = Bitmap.createBitmap(
+                transformed,
+                cropLeft,
+                cropTop,
+                cropRight - cropLeft,
+                cropBottom - cropTop
+            )
+            if (cropped !== transformed) transformed.recycle()
 
             // 3. Apply resize scale
             val finalW = (cropped.width * state.resizeScale).toInt().coerceAtLeast(1)
