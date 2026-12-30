@@ -126,12 +126,28 @@ fun PhotoEditorScreen(
     var editorState by remember { mutableStateOf(EditorTransformState()) }
     val undoHistory = remember { mutableStateListOf<EditorTransformState>() }
     val redoHistory = remember { mutableStateListOf<EditorTransformState>() }
+    var sliderStartState by remember { mutableStateOf<EditorTransformState?>(null) }
     fun updateEditorState(next: EditorTransformState) {
         if (next == editorState) return
         undoHistory.add(editorState)
         if (undoHistory.size > 40) undoHistory.removeAt(0)
         redoHistory.clear()
         editorState = next
+    }
+    fun beginSliderEdit() {
+        if (sliderStartState == null) sliderStartState = editorState
+    }
+    fun previewSliderEdit(next: EditorTransformState) {
+        editorState = next
+    }
+    fun finishSliderEdit() {
+        val start = sliderStartState ?: return
+        if (start != editorState) {
+            undoHistory.add(start)
+            if (undoHistory.size > 40) undoHistory.removeAt(0)
+            redoHistory.clear()
+        }
+        sliderStartState = null
     }
     fun undoEdit() {
         if (undoHistory.isNotEmpty()) {
@@ -500,7 +516,11 @@ fun PhotoEditorScreen(
                             Text("Resize", color = Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(56.dp))
                             Slider(
                                 value = editorState.resizeScale,
-                                onValueChange = { updateEditorState(editorState.copy(resizeScale = it)) },
+                                onValueChange = {
+                                    beginSliderEdit()
+                                    previewSliderEdit(editorState.copy(resizeScale = it))
+                                },
+                                onValueChangeFinished = { finishSliderEdit() },
                                 valueRange = 0.25f..1f,
                                 modifier = Modifier.weight(1f)
                             )
@@ -510,26 +530,33 @@ fun PhotoEditorScreen(
 
                     EditorTool.ADJUST -> {
                         AdjustSlider("Bright", editorState.brightness, -80f..80f) {
-                            updateEditorState(editorState.copy(brightness = it))
-                        }
+                            beginSliderEdit()
+                            previewSliderEdit(editorState.copy(brightness = it))
+                        }, onChangeFinished = { finishSliderEdit() }
                         AdjustSlider("Contrast", editorState.contrast, 0.5f..1.8f) {
-                            updateEditorState(editorState.copy(contrast = it))
-                        }
+                            beginSliderEdit()
+                            previewSliderEdit(editorState.copy(contrast = it))
+                        }, onChangeFinished = { finishSliderEdit() }
                         AdjustSlider("Saturate", editorState.saturation, 0f..2f) {
-                            updateEditorState(editorState.copy(saturation = it))
-                        }
+                            beginSliderEdit()
+                            previewSliderEdit(editorState.copy(saturation = it))
+                        }, onChangeFinished = { finishSliderEdit() }
                         AdjustSlider("Exposure", editorState.exposure, -2f..2f) {
-                            updateEditorState(editorState.copy(exposure = it))
-                        }
+                            beginSliderEdit()
+                            previewSliderEdit(editorState.copy(exposure = it))
+                        }, onChangeFinished = { finishSliderEdit() }
                         AdjustSlider("Warmth", editorState.warmth, -100f..100f) {
-                            updateEditorState(editorState.copy(warmth = it))
-                        }
+                            beginSliderEdit()
+                            previewSliderEdit(editorState.copy(warmth = it))
+                        }, onChangeFinished = { finishSliderEdit() }
                         AdjustSlider("Tint", editorState.tint, -100f..100f) {
-                            updateEditorState(editorState.copy(tint = it))
-                        }
+                            beginSliderEdit()
+                            previewSliderEdit(editorState.copy(tint = it))
+                        }, onChangeFinished = { finishSliderEdit() }
                         AdjustSlider("Vignette", editorState.vignette, 0f..100f) {
-                            updateEditorState(editorState.copy(vignette = it))
-                        }
+                            beginSliderEdit()
+                            previewSliderEdit(editorState.copy(vignette = it))
+                        }, onChangeFinished = { finishSliderEdit() }
                     }
 
                     EditorTool.FILTERS -> {
@@ -657,10 +684,11 @@ private fun AdjustSlider(
     label: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
-    onChange: (Float) -> Unit
+    onChange: (Float) -> Unit,
+    onChangeFinished: () -> Unit = {}
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(64.dp))
-        Slider(value = value, onValueChange = onChange, valueRange = range, modifier = Modifier.weight(1f))
+        Slider(value = value, onValueChange = onChange, onValueChangeFinished = onChangeFinished, valueRange = range, modifier = Modifier.weight(1f))
     }
 }
