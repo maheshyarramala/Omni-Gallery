@@ -322,7 +322,8 @@ object ImageEditorProcessor {
         originalDisplayName: String,
         state: EditorTransformState,
         format: String = "JPEG",
-        quality: Int = 92
+        quality: Int = 92,
+        replaceOriginal: Boolean = false
     ): Result<Uri> = withContext(Dispatchers.IO) {
         runCatching {
             val base = loadSampledBitmap(context, sourceUri, maxDim = 2560)
@@ -419,17 +420,24 @@ object ImageEditorProcessor {
             }
 
             // 5. Save edited copy to Pictures/Omni Gallery Edited (original preserved!)
-            val ext = when (format.uppercase()) {
+            val outputFormat = if (replaceOriginal) {
+                when (context.contentResolver.getType(sourceUri)?.lowercase()) {
+                    "image/png" -> "PNG"
+                    "image/webp" -> "WEBP"
+                    else -> "JPEG"
+                }
+            } else format.uppercase()
+            val ext = when (outputFormat) {
                 "PNG" -> "png"
                 "WEBP" -> "webp"
                 else -> "jpg"
             }
-            val mime = when (format.uppercase()) {
+            val mime = when (outputFormat) {
                 "PNG" -> "image/png"
                 "WEBP" -> "image/webp"
                 else -> "image/jpeg"
             }
-            val compressFormat = when (format.uppercase()) {
+            val compressFormat = when (outputFormat) {
                 "PNG" -> Bitmap.CompressFormat.PNG
                 "WEBP" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     Bitmap.CompressFormat.WEBP_LOSSY
@@ -449,16 +457,18 @@ object ImageEditorProcessor {
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
             }
-            val destUri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("Could not save edited image to MediaStore")
+            val destUri = if (replaceOriginal) sourceUri else {
+                context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("Could not save edited image to MediaStore")
+            }
 
             try {
-                val compressed = context.contentResolver.openOutputStream(destUri)?.use { out ->
+                val compressed = context.contentResolver.openOutputStream(destUri, if (replaceOriginal) "wt" else "w")?.use { out ->
                     resultBitmap.compress(compressFormat, quality.coerceIn(50, 100), out)
                 } ?: throw IllegalStateException("Failed to write edited image bytes")
                 if (!compressed) throw IllegalStateException("Image encoder could not save this format")
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                if (!replaceOriginal && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val published = context.contentResolver.update(
                         destUri,
                         ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) },
@@ -469,7 +479,7 @@ object ImageEditorProcessor {
                 }
                 destUri
             } catch (error: Throwable) {
-                context.contentResolver.delete(destUri, null, null)
+                if (!replaceOriginal) context.contentResolver.delete(destUri, null, null)
                 throw error
             } finally {
                 if (!resultBitmap.isRecycled) resultBitmap.recycle()
