@@ -285,6 +285,8 @@ object ImageEditorProcessor {
             val cropTop = (crop.top * transformed.height).toInt().coerceIn(0, transformed.height - 1)
             val cropRight = (crop.right * transformed.width).toInt().coerceIn(cropLeft + 1, transformed.width)
             val cropBottom = (crop.bottom * transformed.height).toInt().coerceIn(cropTop + 1, transformed.height)
+            val transformedWidth = transformed.width
+            val transformedHeight = transformed.height
             val cropped = Bitmap.createBitmap(
                 transformed,
                 cropLeft,
@@ -332,7 +334,7 @@ object ImageEditorProcessor {
 
             // 4. Draw strokes in crop-local coordinates so they remain aligned after cropping.
             state.strokes.forEach { originalStroke ->
-                val stroke = mapStrokeToCrop(originalStroke, crop, transformed.width, transformed.height)
+                val stroke = mapStrokeToCrop(originalStroke, crop, transformedWidth, transformedHeight)
                 if (stroke.points.size >= 2) {
                     val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = stroke.color.toArgb()
