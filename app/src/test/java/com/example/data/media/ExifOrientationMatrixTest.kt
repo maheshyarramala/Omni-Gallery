@@ -1,6 +1,5 @@
 package com.example.data.media
 
-import android.graphics.PointF
 import androidx.exifinterface.media.ExifInterface
 import org.junit.Assert.assertEquals
 import org.junit.Test
