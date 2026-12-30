@@ -160,12 +160,14 @@ object ImageEditorProcessor {
                     BitmapFactory.decodeStream(it, null, decodeOpts)
                 } ?: throw IllegalStateException("Could not decode image")
 
-                val orientation = context.contentResolver.openInputStream(uri)?.use { stream ->
-                    ExifInterface(stream).getAttributeInt(
-                        ExifInterface.TAG_ORIENTATION,
-                        ExifInterface.ORIENTATION_NORMAL
-                    )
-                } ?: ExifInterface.ORIENTATION_NORMAL
+                val orientation = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        ExifInterface(stream).getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_NORMAL
+                        )
+                    }
+                }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
 
                 val matrix = Matrix()
                 when (orientation) {
@@ -184,7 +186,7 @@ object ImageEditorProcessor {
                     ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
                 }
 
-                if (matrix.isIdentity) {
+                if (matrix.isIdentity()) {
                     decoded
                 } else {
                     Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
