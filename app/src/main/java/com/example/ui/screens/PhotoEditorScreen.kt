@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -170,6 +171,27 @@ fun PhotoEditorScreen(
         val ratio = bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat()
         if (editorState.rotationDegrees % 180 == 0) ratio else 1f / ratio
     } ?: 1f
+
+    // Build the same EXIF-corrected rotation/flip transform used by export.
+    // The crop overlay is then measured against the already-transformed preview,
+    // so its normalized coordinates map directly to the exported bitmap.
+    val transformedPreview = remember(
+        sourceBitmap,
+        editorState.rotationDegrees,
+        editorState.flipHorizontal,
+        editorState.flipVertical
+    ) {
+        sourceBitmap?.let { bitmap ->
+            val matrix = Matrix().apply {
+                postRotate(editorState.rotationDegrees.toFloat())
+                postScale(
+                    if (editorState.flipHorizontal) -1f else 1f,
+                    if (editorState.flipVertical) -1f else 1f
+                )
+            }
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        }
+    }
 
     LaunchedEffect(media.contentUri) {
         sourceBitmap = ImageEditorProcessor.loadSampledBitmap(context, Uri.parse(media.contentUri), maxDim = 1400)
@@ -389,13 +411,7 @@ fun PhotoEditorScreen(
                         contentDescription = "Photo preview",
                         contentScale = ContentScale.FillBounds,
                         colorFilter = if (showOriginalPreview) null else composeColorFilter,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                rotationZ = if (showOriginalPreview) 0f else editorState.rotationDegrees.toFloat()
-                                scaleX = if (!showOriginalPreview && editorState.flipHorizontal) -1f else 1f
-                                scaleY = if (!showOriginalPreview && editorState.flipVertical) -1f else 1f
-                            }
+                        modifier = Modifier.fillMaxSize()
                     )
 
                     Canvas(modifier = Modifier.fillMaxSize()) {
