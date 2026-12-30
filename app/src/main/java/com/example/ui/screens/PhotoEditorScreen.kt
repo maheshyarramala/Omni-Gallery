@@ -361,15 +361,7 @@ fun PhotoEditorScreen(
                     Spacer(Modifier.width(4.dp))
                     Text("Save Copy")
                 }
-            } {
-                if (isSaving) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                } else {
-                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Save Copy")
-                }
-            }
+
         }
 
         // Canvas Preview Area
