@@ -84,6 +84,25 @@ data class EditorTransformState(
     val strokes: List<DrawStroke> = emptyList()
 )
 
+internal fun exifOrientationMatrix(orientation: Int): Matrix = Matrix().apply {
+    when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> setScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> setRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> setScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            setRotate(90f)
+            postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_90 -> setRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            setRotate(-90f)
+            postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(-90f)
+    }
+}
+
+
 internal fun mapStrokeToCrop(
     stroke: DrawStroke,
     crop: NormalizedCropRect,
@@ -321,22 +340,7 @@ object ImageEditorProcessor {
                     }
                 }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
 
-                val matrix = Matrix()
-                when (orientation) {
-                    ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
-                    ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
-                    ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.setScale(1f, -1f)
-                    ExifInterface.ORIENTATION_TRANSPOSE -> {
-                        matrix.setRotate(90f)
-                        matrix.postScale(-1f, 1f)
-                    }
-                    ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
-                    ExifInterface.ORIENTATION_TRANSVERSE -> {
-                        matrix.setRotate(-90f)
-                        matrix.postScale(-1f, 1f)
-                    }
-                    ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
-                }
+                val matrix = exifOrientationMatrix(orientation)
 
                 if (matrix.isIdentity()) {
                     decoded
