@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import android.app.Activity
+import android.os.Build
+import android.provider.MediaStore
 import android.graphics.Matrix
 import android.net.Uri
 import androidx.compose.foundation.Canvas
@@ -48,6 +51,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -168,6 +174,58 @@ fun PhotoEditorScreen(
     var brushSizeFraction by remember { mutableStateOf(0.015f) }
     val activeStrokePoints = remember { mutableStateListOf<Offset>() }
 
+    fun saveEdited(replaceOriginal: Boolean) {
+        if (isSaving) return
+        isSaving = true
+        scope.launch {
+            ImageEditorProcessor.renderAndSaveEditedCopy(
+                context = context,
+                sourceUri = Uri.parse(media.contentUri),
+                originalDisplayName = media.displayName,
+                state = editorState,
+                format = settings.editorFormat,
+                quality = settings.editorQuality,
+                replaceOriginal = replaceOriginal
+            ).onSuccess {
+                viewModel.rescanMedia()
+                viewModel.emitMessage(if (replaceOriginal) "Original photo updated" else "Saved edited copy (original preserved)")
+                isSaving = false
+                onBack()
+            }.onFailure { err ->
+                viewModel.emitMessage("Save failed: ${err.message ?: "Error"}")
+                isSaving = false
+            }
+        }
+    }
+
+    val replaceOriginalLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            saveEdited(replaceOriginal = true)
+        } else {
+            viewModel.emitMessage("Original photo was not changed")
+        }
+    }
+
+    fun requestReplaceOriginal() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val request = MediaStore.createWriteRequest(
+                    context.contentResolver,
+                    listOf(Uri.parse(media.contentUri))
+                )
+                replaceOriginalLauncher.launch(
+                    IntentSenderRequest.Builder(request.intentSender).build()
+                )
+            }.onFailure { error ->
+                viewModel.emitMessage("Could not request edit access: ${error.message ?: "Error"}")
+            }
+        } else {
+            saveEdited(replaceOriginal = true)
+        }
+    }
+
     val rotatedImageRatio = sourceBitmap?.let { bitmap ->
         val ratio = bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat()
         if (editorState.rotationDegrees % 180 == 0) ratio else 1f / ratio
@@ -263,33 +321,26 @@ fun PhotoEditorScreen(
             TextButton(onClick = { showOriginalPreview = !showOriginalPreview }) {
                 Text(if (showOriginalPreview) "After" else "Before", color = Color.White)
             }
+            TextButton(
+                onClick = { requestReplaceOriginal() },
+                enabled = sourceBitmap != null && !isSaving
+            ) {
+                Text("Replace")
+            }
             Button(
-                onClick = {
-                    if (isSaving) return@Button
-                    isSaving = true
-                    scope.launch {
-                        ImageEditorProcessor.renderAndSaveEditedCopy(
-                            context = context,
-                            sourceUri = Uri.parse(media.contentUri),
-                            originalDisplayName = media.displayName,
-                            state = editorState,
-                            format = settings.editorFormat,
-                            quality = settings.editorQuality
-                        ).onSuccess {
-                            viewModel.rescanMedia()
-                            viewModel.emitMessage("Saved edited copy (original preserved)")
-                            isSaving = false
-                            onBack()
-                        }.onFailure { err ->
-                            viewModel.emitMessage("Save failed: ${err.message ?: "Error"}")
-                            isSaving = false
-                        }
-                    }
-                },
+                onClick = { saveEdited(replaceOriginal = false) },
                 enabled = sourceBitmap != null && !isSaving,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("editor_save_button")
             ) {
+                if (isSaving) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                } else {
+                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Save Copy")
+                }
+            } {
                 if (isSaving) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
                 } else {
