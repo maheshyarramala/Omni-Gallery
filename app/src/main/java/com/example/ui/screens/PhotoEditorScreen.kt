@@ -297,7 +297,7 @@ fun PhotoEditorScreen(
             } else {
                 val baseRatio = bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
                 val rotatedRatio = if (editorState.rotationDegrees % 180 == 0) baseRatio else 1f / baseRatio
-                val displayRatio = rotatedRatio
+                val displayRatio = if (showOriginalPreview) baseRatio else rotatedRatio
 
                 Box(
                     contentAlignment = Alignment.Center,
