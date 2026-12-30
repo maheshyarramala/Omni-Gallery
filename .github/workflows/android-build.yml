@@ -28,12 +28,12 @@ jobs:
       # Never commit the debug keystore to the repository.
       - name: Generate CI debug keystore
         run: |
-          keytool -genkeypair -v \\
-            -keystore debug.keystore \\
-            -storepass android \\
-            -alias androiddebugkey \\
-            -keypass android \\
-            -dname "CN=Android Debug,O=Android,C=US" \\
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US" \
             -keyalg RSA -keysize 2048 -validity 10000
 
       - name: Run Unit & Robolectric Tests
@@ -42,8 +42,8 @@ jobs:
       - name: Build versioned Debug APK
         run: |
           VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
-          ./gradlew :app:assembleDebug \\
-            -PappVersionName="$VERSION_NAME" \\
+          ./gradlew :app:assembleDebug \
+            -PappVersionName="$VERSION_NAME" \
             -PappVersionCode="${GITHUB_RUN_NUMBER}" --stacktrace
           cp app/build/outputs/apk/debug/*.apk "Omni-Gallery-v${VERSION_NAME}-debug.apk"
 
