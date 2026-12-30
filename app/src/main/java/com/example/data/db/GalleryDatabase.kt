@@ -38,7 +38,8 @@ abstract class GalleryDatabase : RoomDatabase() {
                     GalleryDatabase::class.java,
                     DB_NAME
                 )
-                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    // Never erase user tags, albums, favorites, or vault metadata on a schema change.
+                    // Add an explicit Room Migration before increasing the database version.
                     .build()
                     .also { INSTANCE = it }
             }
