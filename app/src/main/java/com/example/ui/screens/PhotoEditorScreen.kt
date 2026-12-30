@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.RotateRight
+import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
@@ -123,6 +124,27 @@ fun PhotoEditorScreen(
     var isSaving by remember { mutableStateOf(false) }
     var activeTool by remember { mutableStateOf(EditorTool.TRANSFORM) }
     var editorState by remember { mutableStateOf(EditorTransformState()) }
+    val undoHistory = remember { mutableStateListOf<EditorTransformState>() }
+    val redoHistory = remember { mutableStateListOf<EditorTransformState>() }
+    fun updateEditorState(next: EditorTransformState) {
+        if (next == editorState) return
+        undoHistory.add(editorState)
+        if (undoHistory.size > 40) undoHistory.removeAt(0)
+        redoHistory.clear()
+        editorState = next
+    }
+    fun undoEdit() {
+        if (undoHistory.isNotEmpty()) {
+            redoHistory.add(editorState)
+            editorState = undoHistory.removeAt(undoHistory.lastIndex)
+        }
+    }
+    fun redoEdit() {
+        if (redoHistory.isNotEmpty()) {
+            undoHistory.add(editorState)
+            editorState = redoHistory.removeAt(redoHistory.lastIndex)
+        }
+    }
     var brushColor by remember { mutableStateOf(DrawPalette[2]) }
     var brushSizeFraction by remember { mutableStateOf(0.015f) }
     val activeStrokePoints = remember { mutableStateListOf<Offset>() }
@@ -173,7 +195,13 @@ fun PhotoEditorScreen(
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = { editorState = EditorTransformState() }) {
+            IconButton(onClick = { undoEdit() }, enabled = undoHistory.isNotEmpty()) {
+                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo edit", tint = if (undoHistory.isNotEmpty()) Color.White else Color.Gray)
+            }
+            IconButton(onClick = { redoEdit() }, enabled = redoHistory.isNotEmpty()) {
+                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo edit", tint = if (redoHistory.isNotEmpty()) Color.White else Color.Gray)
+            }
+            IconButton(onClick = { updateEditorState(EditorTransformState()) }) {
                 Icon(Icons.Filled.Refresh, contentDescription = "Reset edits", tint = Color.White)
             }
             Button(
@@ -286,7 +314,7 @@ fun PhotoEditorScreen(
                                             old.copy(left = left, top = top, right = left + width, bottom = top + height)
                                         }
                                     }
-                                    editorState = editorState.copy(cropRect = next.clamped())
+                                    updateEditorState(editorState.copy(cropRect = next.clamped()))
                                 }
                             )
                         }
@@ -318,7 +346,7 @@ fun PhotoEditorScreen(
                                             color = brushColor,
                                             strokeWidthFraction = brushSizeFraction
                                         )
-                                        editorState = editorState.copy(strokes = editorState.strokes + completed)
+                                        updateEditorState(editorState.copy(strokes = editorState.strokes + completed))
                                     }
                                     activeStrokePoints.clear()
                                 }
@@ -435,20 +463,20 @@ fun PhotoEditorScreen(
                             FilterChip(
                                 selected = false,
                                 onClick = {
-                                    editorState = editorState.copy(rotationDegrees = (editorState.rotationDegrees + 90) % 360)
+                                    updateEditorState(editorState.copy(rotationDegrees = (editorState.rotationDegrees + 90) % 360))
                                 },
                                 label = { Text("Rotate 90°") },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp)) }
                             )
                             FilterChip(
                                 selected = editorState.flipHorizontal,
-                                onClick = { editorState = editorState.copy(flipHorizontal = !editorState.flipHorizontal) },
+                                onClick = { updateEditorState(editorState.copy(flipHorizontal = !editorState.flipHorizontal)) },
                                 label = { Text("Flip H") },
                                 leadingIcon = { Icon(Icons.Filled.Flip, contentDescription = null, modifier = Modifier.size(16.dp)) }
                             )
                             FilterChip(
                                 selected = editorState.flipVertical,
-                                onClick = { editorState = editorState.copy(flipVertical = !editorState.flipVertical) },
+                                onClick = { updateEditorState(editorState.copy(flipVertical = !editorState.flipVertical)) },
                                 label = { Text("Flip V") }
                             )
                         }
@@ -461,7 +489,7 @@ fun PhotoEditorScreen(
                                     selected = editorState.cropRatio == ratio,
                                     onClick = {
                                         val rect = cropRectForRatio(ratio.ratio, rotatedImageRatio)
-                                        editorState = editorState.copy(cropRatio = ratio, cropRect = rect)
+                                        updateEditorState(editorState.copy(cropRatio = ratio, cropRect = rect))
                                     },
                                     label = { Text(ratio.label) }
                                 )
@@ -472,7 +500,7 @@ fun PhotoEditorScreen(
                             Text("Resize", color = Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(56.dp))
                             Slider(
                                 value = editorState.resizeScale,
-                                onValueChange = { editorState = editorState.copy(resizeScale = it) },
+                                onValueChange = { updateEditorState(editorState.copy(resizeScale = it)) },
                                 valueRange = 0.25f..1f,
                                 modifier = Modifier.weight(1f)
                             )
@@ -482,25 +510,25 @@ fun PhotoEditorScreen(
 
                     EditorTool.ADJUST -> {
                         AdjustSlider("Bright", editorState.brightness, -80f..80f) {
-                            editorState = editorState.copy(brightness = it)
+                            updateEditorState(editorState.copy(brightness = it))
                         }
                         AdjustSlider("Contrast", editorState.contrast, 0.5f..1.8f) {
-                            editorState = editorState.copy(contrast = it)
+                            updateEditorState(editorState.copy(contrast = it))
                         }
                         AdjustSlider("Saturate", editorState.saturation, 0f..2f) {
-                            editorState = editorState.copy(saturation = it)
+                            updateEditorState(editorState.copy(saturation = it))
                         }
                         AdjustSlider("Exposure", editorState.exposure, -2f..2f) {
-                            editorState = editorState.copy(exposure = it)
+                            updateEditorState(editorState.copy(exposure = it))
                         }
                         AdjustSlider("Warmth", editorState.warmth, -100f..100f) {
-                            editorState = editorState.copy(warmth = it)
+                            updateEditorState(editorState.copy(warmth = it))
                         }
                         AdjustSlider("Tint", editorState.tint, -100f..100f) {
-                            editorState = editorState.copy(tint = it)
+                            updateEditorState(editorState.copy(tint = it))
                         }
                         AdjustSlider("Vignette", editorState.vignette, 0f..100f) {
-                            editorState = editorState.copy(vignette = it)
+                            updateEditorState(editorState.copy(vignette = it))
                         }
                     }
 
@@ -514,7 +542,7 @@ fun PhotoEditorScreen(
                             EditorFilter.entries.forEach { f ->
                                 FilterChip(
                                     selected = editorState.filter == f,
-                                    onClick = { editorState = editorState.copy(filter = f) },
+                                    onClick = { updateEditorState(editorState.copy(filter = f)) },
                                     label = { Text(f.label) }
                                 )
                             }
@@ -548,7 +576,7 @@ fun PhotoEditorScreen(
                                 IconButton(
                                     onClick = {
                                         if (editorState.strokes.isNotEmpty()) {
-                                            editorState = editorState.copy(strokes = editorState.strokes.dropLast(1))
+                                            updateEditorState(editorState.copy(strokes = editorState.strokes.dropLast(1)))
                                         }
                                     },
                                     enabled = editorState.strokes.isNotEmpty()
@@ -556,7 +584,7 @@ fun PhotoEditorScreen(
                                     Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo stroke", tint = Color.White)
                                 }
                                 TextButton(
-                                    onClick = { editorState = editorState.copy(strokes = emptyList()) },
+                                    onClick = { updateEditorState(editorState.copy(strokes = emptyList())) },
                                     enabled = editorState.strokes.isNotEmpty()
                                 ) {
                                     Text("Clear")
