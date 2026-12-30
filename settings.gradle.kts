@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "TagVault Gallery"
+rootProject.name = "Omni Gallery"
 
 include(":app")
