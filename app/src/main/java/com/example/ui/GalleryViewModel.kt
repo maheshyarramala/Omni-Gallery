@@ -29,6 +29,7 @@ import com.example.data.prefs.ThemeMode
 import com.example.data.prefs.ThumbnailSize
 import com.example.data.repository.GalleryRepository
 import com.example.security.AppLockManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -166,7 +168,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             showHiddenFolders = s.showHiddenFolders
         )
         sortMediaItems(filtered, s.sortOrder)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val videoItems: StateFlow<List<MediaItemUi>> = combine(
         allEnrichedMedia,
@@ -181,21 +183,21 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 (s.showHiddenFolders || it.bucketId !in hiddenIds)
         }
         sortMediaItems(videos, s.sortOrder)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val favoriteItems: StateFlow<List<MediaItemUi>> = combine(
         allEnrichedMedia,
         settings
     ) { items, s ->
         sortMediaItems(items.filter { it.isFavorite && !it.isPrivate }, s.sortOrder)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val privateVaultItems: StateFlow<List<MediaItemUi>> = combine(
         allEnrichedMedia,
         settings
     ) { items, s ->
         sortMediaItems(items.filter { it.isPrivate }, s.sortOrder)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val searchResults: StateFlow<List<MediaItemUi>> = combine(
         allEnrichedMedia,
@@ -215,7 +217,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             showHiddenFolders = s.showHiddenFolders
         )
         sortMediaItems(filtered, s.sortOrder)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
         refreshMediaAccessAndScan()
