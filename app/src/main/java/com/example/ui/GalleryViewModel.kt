@@ -29,6 +29,7 @@ import com.example.data.prefs.ThemeMode
 import com.example.data.prefs.ThumbnailSize
 import com.example.data.repository.GalleryRepository
 import com.example.security.AppLockManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -55,6 +57,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     val mediaAccess: StateFlow<MediaAccessLevel> = _mediaAccess.asStateFlow()
 
     private val _isScanning = MutableStateFlow(false)
+    @Volatile private var hasCompletedInitialScan = false
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
     private val _isAppUnlocked = MutableStateFlow(false)
@@ -165,7 +168,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             showHiddenFolders = s.showHiddenFolders
         )
         sortMediaItems(filtered, s.sortOrder)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val videoItems: StateFlow<List<MediaItemUi>> = combine(
         allEnrichedMedia,
@@ -180,21 +183,21 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 (s.showHiddenFolders || it.bucketId !in hiddenIds)
         }
         sortMediaItems(videos, s.sortOrder)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val favoriteItems: StateFlow<List<MediaItemUi>> = combine(
         allEnrichedMedia,
         settings
     ) { items, s ->
         sortMediaItems(items.filter { it.isFavorite && !it.isPrivate }, s.sortOrder)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val privateVaultItems: StateFlow<List<MediaItemUi>> = combine(
         allEnrichedMedia,
         settings
     ) { items, s ->
         sortMediaItems(items.filter { it.isPrivate }, s.sortOrder)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val searchResults: StateFlow<List<MediaItemUi>> = combine(
         allEnrichedMedia,
@@ -214,16 +217,25 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             showHiddenFolders = s.showHiddenFolders
         )
         sortMediaItems(filtered, s.sortOrder)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
         refreshMediaAccessAndScan()
     }
 
     fun refreshMediaAccessAndScan() {
+        val previousAccess = _mediaAccess.value
         val access = repository.checkMediaAccess()
         _mediaAccess.value = access
-        if (access != MediaAccessLevel.NONE) {
+
+        if (access == MediaAccessLevel.NONE) {
+            hasCompletedInitialScan = false
+            return
+        }
+
+        // Activity resumes frequently (picker, settings, share sheet). Only run the
+        // expensive full MediaStore scan on first access or when permission scope changes.
+        if (!hasCompletedInitialScan || access != previousAccess) {
             rescanMedia()
         }
     }
@@ -232,12 +244,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (_isScanning.value) return
         viewModelScope.launch {
             _isScanning.value = true
-            runCatching {
+            var succeeded = false
+            try {
                 repository.rescanMedia()
-            }.onFailure { err ->
+                succeeded = true
+            } catch (err: Throwable) {
                 _snackbar.emit("Scan error: ${err.message ?: "Unknown"}")
+            } finally {
+                if (succeeded) hasCompletedInitialScan = true
+                _isScanning.value = false
             }
-            _isScanning.value = false
         }
     }
 

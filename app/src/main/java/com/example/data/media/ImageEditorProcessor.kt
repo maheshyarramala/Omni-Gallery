@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.compose.ui.geometry.Offset
+import androidx.exifinterface.media.ExifInterface
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import kotlinx.coroutines.Dispatchers
@@ -143,6 +144,10 @@ object ImageEditorProcessor {
                 context.contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it, null, boundsOpts)
                 }
+                if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+                    throw IllegalArgumentException("Unsupported or unreadable image")
+                }
+
                 var sample = 1
                 while (boundsOpts.outWidth / sample > maxDim || boundsOpts.outHeight / sample > maxDim) {
                     sample *= 2
@@ -151,8 +156,41 @@ object ImageEditorProcessor {
                     inSampleSize = sample
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
-                context.contentResolver.openInputStream(uri)?.use {
+                val decoded = context.contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it, null, decodeOpts)
+                } ?: throw IllegalStateException("Could not decode image")
+
+                val orientation = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        ExifInterface(stream).getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_NORMAL
+                        )
+                    }
+                }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+
+                val matrix = Matrix()
+                when (orientation) {
+                    ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+                    ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+                    ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.setScale(1f, -1f)
+                    ExifInterface.ORIENTATION_TRANSPOSE -> {
+                        matrix.setRotate(90f)
+                        matrix.postScale(-1f, 1f)
+                    }
+                    ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+                    ExifInterface.ORIENTATION_TRANSVERSE -> {
+                        matrix.setRotate(-90f)
+                        matrix.postScale(-1f, 1f)
+                    }
+                    ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+                }
+
+                if (matrix.isIdentity()) {
+                    decoded
+                } else {
+                    Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                        .also { corrected -> if (corrected !== decoded) decoded.recycle() }
                 }
             }.getOrNull()
         }
@@ -202,8 +240,8 @@ object ImageEditorProcessor {
             } ?: transformed
 
             // 3. Apply resize scale
-            val finalW = (cropped.width * state.resizeScale).toInt().coerceAtLeast(100)
-            val finalH = (cropped.height * state.resizeScale).toInt().coerceAtLeast(100)
+            val finalW = (cropped.width * state.resizeScale).toInt().coerceAtLeast(1)
+            val finalH = (cropped.height * state.resizeScale).toInt().coerceAtLeast(1)
             val resultBitmap = Bitmap.createBitmap(finalW, finalH, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(resultBitmap)
 
@@ -243,7 +281,7 @@ object ImageEditorProcessor {
                 }
             }
 
-            // 5. Save edited copy to Pictures/TagVault Edited (original preserved!)
+            // 5. Save edited copy to Pictures/Omni Gallery Edited (original preserved!)
             val ext = when (format.uppercase()) {
                 "PNG" -> "png"
                 "WEBP" -> "webp"
@@ -270,28 +308,35 @@ object ImageEditorProcessor {
                 put(MediaStore.Images.Media.DISPLAY_NAME, outName)
                 put(MediaStore.Images.Media.MIME_TYPE, mime)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/TagVault Edited/")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Omni Gallery Edited/")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
             }
             val destUri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("Could not save edited image to MediaStore")
 
-            context.contentResolver.openOutputStream(destUri)?.use { out ->
-                resultBitmap.compress(compressFormat, quality.coerceIn(50, 100), out)
-            } ?: throw IllegalStateException("Failed to write edited image bytes")
+            try {
+                val compressed = context.contentResolver.openOutputStream(destUri)?.use { out ->
+                    resultBitmap.compress(compressFormat, quality.coerceIn(50, 100), out)
+                } ?: throw IllegalStateException("Failed to write edited image bytes")
+                if (!compressed) throw IllegalStateException("Image encoder could not save this format")
 
-            resultBitmap.recycle()
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                context.contentResolver.update(
-                    destUri,
-                    ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) },
-                    null,
-                    null
-                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val published = context.contentResolver.update(
+                        destUri,
+                        ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) },
+                        null,
+                        null
+                    )
+                    if (published <= 0) throw IllegalStateException("Could not publish edited image")
+                }
+                destUri
+            } catch (error: Throwable) {
+                context.contentResolver.delete(destUri, null, null)
+                throw error
+            } finally {
+                if (!resultBitmap.isRecycled) resultBitmap.recycle()
             }
-            destUri
         }
     }
 }

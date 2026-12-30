@@ -35,15 +35,19 @@ class MediaStoreScanner(
                 val hasVideos = hasPermission(Manifest.permission.READ_MEDIA_VIDEO)
                 val hasPartial = hasPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
                 when {
-                    hasImages || hasVideos -> MediaAccessLevel.FULL
-                    hasPartial -> MediaAccessLevel.PARTIAL
+                    hasImages && hasVideos -> MediaAccessLevel.FULL
+                    hasImages || hasVideos || hasPartial -> MediaAccessLevel.PARTIAL
                     else -> MediaAccessLevel.NONE
                 }
             }
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
                 val hasImages = hasPermission(Manifest.permission.READ_MEDIA_IMAGES)
                 val hasVideos = hasPermission(Manifest.permission.READ_MEDIA_VIDEO)
-                if (hasImages || hasVideos) MediaAccessLevel.FULL else MediaAccessLevel.NONE
+                when {
+                    hasImages && hasVideos -> MediaAccessLevel.FULL
+                    hasImages || hasVideos -> MediaAccessLevel.PARTIAL
+                    else -> MediaAccessLevel.NONE
+                }
             }
             else -> {
                 if (hasPermission(Manifest.permission.READ_EXTERNAL_STORAGE)) {
