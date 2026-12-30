@@ -296,7 +296,11 @@ fun PhotoEditorScreen(
                                         "tl" to Offset(rect.left, rect.top),
                                         "tr" to Offset(rect.right, rect.top),
                                         "bl" to Offset(rect.left, rect.bottom),
-                                        "br" to Offset(rect.right, rect.bottom)
+                                        "br" to Offset(rect.right, rect.bottom),
+                                        "top" to Offset((rect.left + rect.right) / 2f, rect.top),
+                                        "bottom" to Offset((rect.left + rect.right) / 2f, rect.bottom),
+                                        "left" to Offset(rect.left, (rect.top + rect.bottom) / 2f),
+                                        "right" to Offset(rect.right, (rect.top + rect.bottom) / 2f)
                                     )
                                     val nearest = handles.minByOrNull { (_, point) ->
                                         val dx = (px - point.x) * size.width
@@ -308,7 +312,7 @@ fun PhotoEditorScreen(
                                         val dy = (py - point.y) * size.height
                                         dx * dx + dy * dy
                                     } ?: Float.MAX_VALUE
-                                    dragMode = if (nearestDistance <= 64f * 64f) {
+                                    dragMode = if (nearestDistance <= (48.dp.toPx() * 48.dp.toPx())) {
                                         nearest?.first ?: "move"
                                     } else if (px in rect.left..rect.right && py in rect.top..rect.bottom) {
                                         "move"
@@ -327,6 +331,10 @@ fun PhotoEditorScreen(
                                         "tr" -> old.copy(right = (old.right + dx).coerceIn(old.left + min, 1f), top = (old.top + dy).coerceIn(0f, old.bottom - min))
                                         "bl" -> old.copy(left = (old.left + dx).coerceIn(0f, old.right - min), bottom = (old.bottom + dy).coerceIn(old.top + min, 1f))
                                         "br" -> old.copy(right = (old.right + dx).coerceIn(old.left + min, 1f), bottom = (old.bottom + dy).coerceIn(old.top + min, 1f))
+                                        "top" -> old.copy(top = (old.top + dy).coerceIn(0f, old.bottom - min))
+                                        "bottom" -> old.copy(bottom = (old.bottom + dy).coerceIn(old.top + min, 1f))
+                                        "left" -> old.copy(left = (old.left + dx).coerceIn(0f, old.right - min))
+                                        "right" -> old.copy(right = (old.right + dx).coerceIn(old.left + min, 1f))
                                         else -> {
                                             val width = old.right - old.left
                                             val height = old.bottom - old.top
@@ -433,10 +441,15 @@ fun PhotoEditorScreen(
                             }
                             listOf(
                                 Offset(left, top), Offset(right, top),
-                                Offset(left, bottom), Offset(right, bottom)
-                            ).forEach { handle ->
-                                drawCircle(Color.Black.copy(alpha = 0.75f), radius = 10.dp.toPx(), center = handle)
-                                drawCircle(Color.White, radius = 6.dp.toPx(), center = handle)
+                                Offset(left, bottom), Offset(right, bottom),
+                                Offset((left + right) / 2f, top),
+                                Offset((left + right) / 2f, bottom),
+                                Offset(left, (top + bottom) / 2f),
+                                Offset(right, (top + bottom) / 2f)
+                            ).forEachIndexed { index, handle ->
+                                val radius = if (index < 4) 9.dp.toPx() else 7.dp.toPx()
+                                drawCircle(Color.Black.copy(alpha = 0.8f), radius = radius + 2.dp.toPx(), center = handle)
+                                drawCircle(Color.White, radius = radius, center = handle)
                             }
                         }
 
