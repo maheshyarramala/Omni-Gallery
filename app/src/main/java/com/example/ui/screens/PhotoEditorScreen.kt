@@ -298,6 +298,9 @@ fun PhotoEditorScreen(
                 val baseRatio = bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
                 val rotatedRatio = if (editorState.rotationDegrees % 180 == 0) baseRatio else 1f / baseRatio
                 val displayRatio = if (showOriginalPreview) baseRatio else rotatedRatio
+                // Show the transformed bitmap for the edited preview; the crop overlay
+                // and export both use normalized coordinates in this orientation.
+                val previewBitmap = if (showOriginalPreview) bmp else (transformedPreview ?: bmp)
 
                 Box(
                     contentAlignment = Alignment.Center,
@@ -407,7 +410,7 @@ fun PhotoEditorScreen(
                         }
                 ) {
                     Image(
-                        bitmap = bmp.asImageBitmap(),
+                        bitmap = previewBitmap.asImageBitmap(),
                         contentDescription = "Photo preview",
                         contentScale = ContentScale.FillBounds,
                         colorFilter = if (showOriginalPreview) null else composeColorFilter,
