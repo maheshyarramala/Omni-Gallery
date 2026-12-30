@@ -9,6 +9,8 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.graphics.Path
 import android.net.Uri
 import android.os.Build
@@ -71,6 +73,10 @@ data class EditorTransformState(
     val brightness: Float = 0f,     // -100..100
     val contrast: Float = 1f,       // 0.5..1.8
     val saturation: Float = 1f,     // 0..2
+    val exposure: Float = 0f,       // -2..2 EV
+    val warmth: Float = 0f,         // -100..100
+    val tint: Float = 0f,           // -100..100
+    val vignette: Float = 0f,       // 0..100
     val filter: EditorFilter = EditorFilter.NONE,
     val resizeScale: Float = 1f,    // 0.25..1.0
     val strokes: List<DrawStroke> = emptyList()
@@ -82,7 +88,10 @@ object ImageEditorProcessor {
         brightness: Float,
         contrast: Float,
         saturation: Float,
-        filter: EditorFilter
+        filter: EditorFilter,
+        exposure: Float = 0f,
+        warmth: Float = 0f,
+        tint: Float = 0f
     ): ColorMatrix {
         val result = ColorMatrix()
 
@@ -101,6 +110,18 @@ object ImageEditorProcessor {
             )
         )
         result.postConcat(bcMatrix)
+
+        // Exposure is measured in EV stops. Warmth and tint are subtle channel offsets.
+        val exposureMultiplier = Math.pow(2.0, exposure.coerceIn(-2f, 2f).toDouble()).toFloat()
+        val warmthOffset = warmth.coerceIn(-100f, 100f) * 0.22f
+        val tintOffset = tint.coerceIn(-100f, 100f) * 0.18f
+        val toneMatrix = ColorMatrix(floatArrayOf(
+            exposureMultiplier, 0f, 0f, 0f, warmthOffset,
+            0f, exposureMultiplier, 0f, 0f, tintOffset,
+            0f, 0f, exposureMultiplier, 0f, -warmthOffset,
+            0f, 0f, 0f, 1f, 0f
+        ))
+        result.postConcat(toneMatrix)
 
         // Preset filter
         val filterMatrix = when (filter) {
@@ -263,12 +284,28 @@ object ImageEditorProcessor {
                         brightness = state.brightness,
                         contrast = state.contrast,
                         saturation = state.saturation,
-                        filter = state.filter
+                        filter = state.filter,
+                        exposure = state.exposure,
+                        warmth = state.warmth,
+                        tint = state.tint
                     )
                 )
             }
             val dstRect = android.graphics.Rect(0, 0, finalW, finalH)
             canvas.drawBitmap(cropped, null, dstRect, paint)
+            if (state.vignette > 0f) {
+                val radius = kotlin.math.hypot(finalW.toDouble() / 2.0, finalH.toDouble() / 2.0).toFloat()
+                val vignettePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(
+                        finalW / 2f, finalH / 2f, radius,
+                        intArrayOf(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK),
+                        floatArrayOf(0.38f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                    alpha = (state.vignette.coerceIn(0f, 100f) * 2.2f).toInt().coerceIn(0, 220)
+                }
+                canvas.drawRect(0f, 0f, finalW.toFloat(), finalH.toFloat(), vignettePaint)
+            }
             cropped.recycle()
 
             // 4. Draw freehand strokes
