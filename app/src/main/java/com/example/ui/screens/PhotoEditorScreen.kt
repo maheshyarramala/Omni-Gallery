@@ -136,13 +136,16 @@ fun PhotoEditorScreen(
     }
 
     val composeColorFilter = remember(
-        editorState.brightness, editorState.contrast, editorState.saturation, editorState.filter
+        editorState.brightness, editorState.contrast, editorState.saturation, editorState.exposure, editorState.warmth, editorState.tint, editorState.filter
     ) {
         val androidMatrix = ImageEditorProcessor.buildCombinedColorMatrix(
             brightness = editorState.brightness,
             contrast = editorState.contrast,
             saturation = editorState.saturation,
-            filter = editorState.filter
+            filter = editorState.filter,
+            exposure = editorState.exposure,
+            warmth = editorState.warmth,
+            tint = editorState.tint
         )
         ColorFilter.colorMatrix(ColorMatrix(androidMatrix.array))
     }
@@ -474,6 +477,18 @@ fun PhotoEditorScreen(
                         }
                         AdjustSlider("Saturate", editorState.saturation, 0f..2f) {
                             editorState = editorState.copy(saturation = it)
+                        }
+                        AdjustSlider("Exposure", editorState.exposure, -2f..2f) {
+                            editorState = editorState.copy(exposure = it)
+                        }
+                        AdjustSlider("Warmth", editorState.warmth, -100f..100f) {
+                            editorState = editorState.copy(warmth = it)
+                        }
+                        AdjustSlider("Tint", editorState.tint, -100f..100f) {
+                            editorState = editorState.copy(tint = it)
+                        }
+                        AdjustSlider("Vignette", editorState.vignette, 0f..100f) {
+                            editorState = editorState.copy(vignette = it)
                         }
                     }
 
