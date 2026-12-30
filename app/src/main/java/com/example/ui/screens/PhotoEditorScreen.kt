@@ -60,6 +60,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
@@ -343,6 +344,17 @@ fun PhotoEditorScreen(
                         val allStrokes = if (activeStrokePoints.size >= 2) {
                             editorState.strokes + DrawStroke(activeStrokePoints.toList(), brushColor, brushSizeFraction)
                         } else editorState.strokes
+
+                        if (editorState.vignette > 0f) {
+                            val vignetteAlpha = (editorState.vignette / 100f * 0.86f).coerceIn(0f, 0.86f)
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = vignetteAlpha)),
+                                    center = Offset(size.width / 2f, size.height / 2f),
+                                    radius = kotlin.math.sqrt(size.width * size.width + size.height * size.height) / 2f
+                                )
+                            )
+                        }
 
                         if (activeTool == EditorTool.TRANSFORM) {
                             val crop = editorState.cropRect.clamped()
