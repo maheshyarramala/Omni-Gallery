@@ -237,8 +237,8 @@ fun PhotoEditorScreen(
                             detectDragGestures(
                                 onDragStart = { start ->
                                     val rect = editorState.cropRect
-                                    val px = start.x / size.width.coerceAtLeast(1f)
-                                    val py = start.y / size.height.coerceAtLeast(1f)
+                                    val px = start.x / size.width.coerceAtLeast(1).toFloat()
+                                    val py = start.y / size.height.coerceAtLeast(1).toFloat()
                                     val handles = listOf(
                                         "tl" to Offset(rect.left, rect.top),
                                         "tr" to Offset(rect.right, rect.top),
@@ -265,8 +265,8 @@ fun PhotoEditorScreen(
                                 },
                                 onDrag = { change, amount ->
                                     change.consume()
-                                    val dx = amount.x / size.width.coerceAtLeast(1f)
-                                    val dy = amount.y / size.height.coerceAtLeast(1f)
+                                    val dx = amount.x / size.width.coerceAtLeast(1).toFloat()
+                                    val dy = amount.y / size.height.coerceAtLeast(1).toFloat()
                                     val old = editorState.cropRect
                                     val min = 0.04f
                                     val next = when (dragMode) {
