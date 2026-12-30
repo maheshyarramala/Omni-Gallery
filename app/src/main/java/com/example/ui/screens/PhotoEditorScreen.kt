@@ -122,6 +122,7 @@ fun PhotoEditorScreen(
 
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isSaving by remember { mutableStateOf(false) }
+    var showOriginalPreview by remember { mutableStateOf(false) }
     var activeTool by remember { mutableStateOf(EditorTool.TRANSFORM) }
     var editorState by remember { mutableStateOf(EditorTransformState()) }
     val undoHistory = remember { mutableStateListOf<EditorTransformState>() }
@@ -219,6 +220,9 @@ fun PhotoEditorScreen(
             }
             IconButton(onClick = { updateEditorState(EditorTransformState()) }) {
                 Icon(Icons.Filled.Refresh, contentDescription = "Reset edits", tint = Color.White)
+            }
+            TextButton(onClick = { showOriginalPreview = !showOriginalPreview }) {
+                Text(if (showOriginalPreview) "After" else "Before", color = Color.White)
             }
             Button(
                 onClick = {
@@ -373,17 +377,18 @@ fun PhotoEditorScreen(
                         bitmap = bmp.asImageBitmap(),
                         contentDescription = "Photo preview",
                         contentScale = ContentScale.FillBounds,
-                        colorFilter = composeColorFilter,
+                        colorFilter = if (showOriginalPreview) null else composeColorFilter,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                rotationZ = editorState.rotationDegrees.toFloat()
-                                scaleX = if (editorState.flipHorizontal) -1f else 1f
-                                scaleY = if (editorState.flipVertical) -1f else 1f
+                                rotationZ = if (showOriginalPreview) 0f else editorState.rotationDegrees.toFloat()
+                                scaleX = if (!showOriginalPreview && editorState.flipHorizontal) -1f else 1f
+                                scaleY = if (!showOriginalPreview && editorState.flipVertical) -1f else 1f
                             }
                     )
 
                     Canvas(modifier = Modifier.fillMaxSize()) {
+                        if (!showOriginalPreview) {
                         val minDim = minOf(size.width, size.height)
                         val allStrokes = if (activeStrokePoints.size >= 2) {
                             editorState.strokes + DrawStroke(activeStrokePoints.toList(), brushColor, brushSizeFraction)
@@ -452,6 +457,7 @@ fun PhotoEditorScreen(
                                     )
                                 )
                             }
+                        }
                         }
                     }
                 }
