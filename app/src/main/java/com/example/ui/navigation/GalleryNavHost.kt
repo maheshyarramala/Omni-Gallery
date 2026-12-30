@@ -136,7 +136,7 @@ fun TagVaultAppRoot(
 
     if (settings.appLockEnabled && settings.lockMethod != LockMethod.NONE && !isAppUnlocked) {
         LockScreen(
-            title = "Unlock TagVault",
+            title = "Unlock Omni Gallery",
             subtitle = "Enter your ${settings.lockMethod.name.lowercase()} to open your gallery",
             method = settings.lockMethod,
             expectedHash = settings.lockSecretHash,
