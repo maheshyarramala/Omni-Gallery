@@ -28,6 +28,9 @@ interface AiDao {
     @Query("SELECT COUNT(*) FROM ai_index_state WHERE labels_version >= :version")
     fun observeLabelsIndexedCount(version: Int): Flow<Int>
 
+    @Query("SELECT COUNT(*) FROM ai_index_state WHERE objects_version >= :version")
+    fun observeObjectsIndexedCount(version: Int): Flow<Int>
+
     @Query("SELECT COUNT(*) FROM ai_index_state WHERE embedding_version >= :version")
     fun observeEmbeddingsIndexedCount(version: Int): Flow<Int>
 
@@ -37,16 +40,19 @@ interface AiDao {
     @Query("SELECT COUNT(*) FROM ai_index_state WHERE cleaner_version >= :version")
     fun observeCleanerIndexedCount(version: Int): Flow<Int>
 
-    @Query("UPDATE ai_index_state SET ocr_version = 0")
+    @Query("UPDATE ai_index_state SET ocr_version = 0, ocr_model_id = ''")
     suspend fun resetOcrVersions()
 
     @Query("UPDATE ai_index_state SET labels_version = 0")
     suspend fun resetLabelsVersions()
 
-    @Query("UPDATE ai_index_state SET embedding_version = 0")
+    @Query("UPDATE ai_index_state SET objects_version = 0")
+    suspend fun resetObjectsVersions()
+
+    @Query("UPDATE ai_index_state SET embedding_version = 0, embedding_model_id = ''")
     suspend fun resetEmbeddingVersions()
 
-    @Query("UPDATE ai_index_state SET faces_version = 0")
+    @Query("UPDATE ai_index_state SET faces_version = 0, faces_model_id = ''")
     suspend fun resetFacesVersions()
 
     @Query("UPDATE ai_index_state SET cleaner_version = 0")
@@ -77,7 +83,7 @@ interface AiDao {
     @Query("DELETE FROM ai_ocr_text")
     suspend fun clearAllOcr()
 
-    // ---- Auto Labels / Object Detection ----
+    // ---- Auto Labels / Image Classification ----
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertLabelsIgnore(labels: List<AiPhotoLabelEntity>)
 
@@ -113,12 +119,53 @@ interface AiDao {
     @Query("DELETE FROM ai_photo_labels")
     suspend fun clearAllLabels()
 
+    // ---- Object Detection (Bounding Boxes) ----
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDetectedObjects(objects: List<AiDetectedObjectEntity>)
+
+    @Query("SELECT * FROM ai_detected_objects")
+    fun observeAllDetectedObjects(): Flow<List<AiDetectedObjectEntity>>
+
+    @Query("SELECT * FROM ai_detected_objects WHERE media_id = :mediaId ORDER BY confidence DESC")
+    fun observeDetectedObjectsForMedia(mediaId: Long): Flow<List<AiDetectedObjectEntity>>
+
+    @Query("SELECT * FROM ai_detected_objects WHERE media_id = :mediaId ORDER BY confidence DESC")
+    suspend fun getDetectedObjectsForMedia(mediaId: Long): List<AiDetectedObjectEntity>
+
+    @Query(
+        """
+        SELECT normalized_label, MIN(label) AS label, COUNT(DISTINCT media_id) AS item_count
+        FROM ai_detected_objects
+        GROUP BY normalized_label
+        ORDER BY item_count DESC, label COLLATE NOCASE ASC
+        """
+    )
+    fun observeObjectSummaries(): Flow<List<AiObjectSummary>>
+
+    @Query("DELETE FROM ai_detected_objects WHERE media_id IN (:ids)")
+    suspend fun deleteDetectedObjectsForMedia(ids: List<Long>)
+
+    @Query("DELETE FROM ai_detected_objects")
+    suspend fun clearAllDetectedObjects()
+
+    @Transaction
+    suspend fun replaceDetectedObjectsForMedia(mediaId: Long, objects: List<AiDetectedObjectEntity>) {
+        deleteDetectedObjectsForMedia(listOf(mediaId))
+        if (objects.isNotEmpty()) insertDetectedObjects(objects)
+    }
+
     // ---- Embeddings ----
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEmbedding(entity: AiEmbeddingEntity)
 
     @Query("SELECT * FROM ai_embeddings")
+    fun observeAllEmbeddings(): Flow<List<AiEmbeddingEntity>>
+
+    @Query("SELECT * FROM ai_embeddings")
     suspend fun getAllEmbeddings(): List<AiEmbeddingEntity>
+
+    @Query("SELECT * FROM ai_embeddings WHERE model_id = :modelId")
+    suspend fun getEmbeddingsByModel(modelId: String): List<AiEmbeddingEntity>
 
     @Query("SELECT * FROM ai_embeddings WHERE media_id = :mediaId LIMIT 1")
     suspend fun getEmbedding(mediaId: Long): AiEmbeddingEntity?
@@ -161,6 +208,9 @@ interface AiDao {
 
     @Query("SELECT * FROM ai_faces")
     suspend fun getAllFaces(): List<AiFaceEntity>
+
+    @Query("SELECT * FROM ai_faces WHERE model_id = :modelId")
+    suspend fun getFacesByModel(modelId: String): List<AiFaceEntity>
 
     @Query("SELECT * FROM ai_faces WHERE person_id = :personId ORDER BY created_at DESC")
     fun observeFacesForPerson(personId: Long): Flow<List<AiFaceEntity>>
@@ -241,6 +291,19 @@ interface AiDao {
     @Query("DELETE FROM ai_cleaner_metrics")
     suspend fun clearAllCleanerMetrics()
 
+    // ---- Protected Folders ----
+    @Query("SELECT * FROM ai_protected_folders ORDER BY folder_name COLLATE NOCASE ASC")
+    fun observeProtectedFolders(): Flow<List<AiProtectedFolderEntity>>
+
+    @Query("SELECT * FROM ai_protected_folders")
+    suspend fun getProtectedFolders(): List<AiProtectedFolderEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertProtectedFolder(folder: AiProtectedFolderEntity)
+
+    @Query("DELETE FROM ai_protected_folders WHERE bucket_id = :bucketId")
+    suspend fun removeProtectedFolder(bucketId: Long)
+
     // ---- Installed Models ----
     @Query("SELECT * FROM ai_models ORDER BY display_name ASC")
     fun observeModels(): Flow<List<AiModelEntity>>
@@ -261,6 +324,7 @@ interface AiDao {
             deleteIndexStates(chunk)
             deleteOcrForMedia(chunk)
             deleteLabelsForMedia(chunk)
+            deleteDetectedObjectsForMedia(chunk)
             deleteEmbeddingsForMedia(chunk)
             deleteFacesForMedia(chunk)
             deleteCleanerMetricsForMedia(chunk)
@@ -271,12 +335,14 @@ interface AiDao {
     suspend fun clearAllAiGeneratedData() {
         clearAllOcr()
         clearAllLabels()
+        clearAllDetectedObjects()
         clearAllEmbeddings()
         clearAllFaces()
         clearAllPersonGroups()
         clearAllCleanerMetrics()
         resetOcrVersions()
         resetLabelsVersions()
+        resetObjectsVersions()
         resetEmbeddingVersions()
         resetFacesVersions()
         resetCleanerVersions()

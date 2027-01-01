@@ -95,6 +95,8 @@ dependencies {
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.onnxruntime.android)
   implementation(libs.mlkit.text.recognition)
+  implementation(libs.mlkit.text.recognition.devanagari)
+  implementation(libs.mlkit.obj.detection)
   implementation(libs.mlkit.image.labeling)
   implementation(libs.mlkit.face.detection)
   implementation(libs.mlkit.segmentation.selfie)

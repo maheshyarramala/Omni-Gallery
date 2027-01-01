@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -27,11 +28,13 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CenterFocusWeak
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
@@ -41,6 +44,8 @@ import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.TextSnippet
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -48,6 +53,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,13 +64,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,6 +84,7 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.data.media.ExifMetadata
 import com.example.data.model.MediaItemUi
+import com.example.ui.AiViewModel
 import com.example.ui.GalleryViewModel
 import com.example.ui.components.AlbumPickerBottomSheet
 import com.example.ui.components.ConfirmActionDialog
@@ -92,14 +103,18 @@ fun PhotoViewerScreen(
     onOpenEditor: (Long) -> Unit,
     onOpenVideoPlayer: (Long) -> Unit,
     onNavigateToTag: (Long, String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    aiViewModel: AiViewModel? = null
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val allTags by viewModel.sortedTags.collectAsStateWithLifecycle()
     val recentTags by viewModel.recentTags.collectAsStateWithLifecycle()
     val allAlbums by viewModel.allAlbumsRaw.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val liveGallery by viewModel.allEnrichedMedia.collectAsStateWithLifecycle()
+    val detectedObjectsMap = aiViewModel?.detectedObjectsByMedia?.collectAsStateWithLifecycle()?.value ?: emptyMap()
+    val ocrMap = aiViewModel?.ocrByMedia?.collectAsStateWithLifecycle()?.value ?: emptyMap()
 
     BackHandler(onBack = onBack)
 
@@ -131,7 +146,12 @@ fun PhotoViewerScreen(
     var isCopyOperation by remember { mutableStateOf(false) }
     var showShareDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showObjectBoxes by remember { mutableStateOf(false) }
+    var showOcrDialog by remember { mutableStateOf(false) }
     var exifMetadata by remember { mutableStateOf(ExifMetadata()) }
+
+    val currentObjects = if (!currentItem.isPrivate) detectedObjectsMap[currentItem.id].orEmpty() else emptyList()
+    val currentOcr = if (!currentItem.isPrivate) ocrMap[currentItem.id] else null
 
     LaunchedEffect(showDetailsSheet, currentItem.id) {
         if (showDetailsSheet) {
@@ -189,21 +209,7 @@ fun PhotoViewerScreen(
                         }
                     )
             ) {
-                AsyncImage(
-                    model = remember(pageItem.contentUri, pageItem.isVaultEncrypted) {
-                        ImageRequest.Builder(context)
-                            .data(Uri.parse(pageItem.contentUri))
-                            .crossfade(true)
-                            .apply {
-                                if (pageItem.isVaultEncrypted) {
-                                    diskCachePolicy(CachePolicy.DISABLED)
-                                    memoryCachePolicy(CachePolicy.DISABLED)
-                                }
-                            }
-                            .build()
-                    },
-                    contentDescription = pageItem.displayName,
-                    contentScale = ContentScale.Fit,
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
@@ -213,7 +219,51 @@ fun PhotoViewerScreen(
                             translationY = offset.y
                             rotationZ = if (pageItem.id == currentItem.id) rotationAngle else 0f
                         }
-                )
+                ) {
+                    AsyncImage(
+                        model = remember(pageItem.contentUri, pageItem.isVaultEncrypted) {
+                            ImageRequest.Builder(context)
+                                .data(Uri.parse(pageItem.contentUri))
+                                .crossfade(true)
+                                .apply {
+                                    if (pageItem.isVaultEncrypted) {
+                                        diskCachePolicy(CachePolicy.DISABLED)
+                                        memoryCachePolicy(CachePolicy.DISABLED)
+                                    }
+                                }
+                                .build()
+                        },
+                        contentDescription = pageItem.displayName,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    val pageBoxes = if (showObjectBoxes && pageItem.id == currentItem.id && !pageItem.isPrivate) {
+                        currentObjects
+                    } else emptyList()
+                    if (pageBoxes.isNotEmpty() && rotationAngle == 0f) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val srcW = pageItem.entity.width.toFloat().takeIf { it > 0f } ?: size.width
+                            val srcH = pageItem.entity.height.toFloat().takeIf { it > 0f } ?: size.height
+                            val fitScale = minOf(size.width / srcW, size.height / srcH)
+                            val drawW = srcW * fitScale
+                            val drawH = srcH * fitScale
+                            val leftOff = (size.width - drawW) / 2f
+                            val topOff = (size.height - drawH) / 2f
+                            pageBoxes.forEach { obj ->
+                                val x = leftOff + obj.leftNorm.coerceIn(0f, 1f) * drawW
+                                val y = topOff + obj.topNorm.coerceIn(0f, 1f) * drawH
+                                val w = ((obj.rightNorm - obj.leftNorm).coerceIn(0f, 1f)) * drawW
+                                val h = ((obj.bottomNorm - obj.topNorm).coerceIn(0f, 1f)) * drawH
+                                drawRect(
+                                    color = Color(0xFF4ADE80),
+                                    topLeft = Offset(x, y),
+                                    size = Size(w, h),
+                                    style = Stroke(width = 3.dp.toPx())
+                                )
+                            }
+                        }
+                    }
+                }
 
                 if (pageItem.isVideo) {
                     IconButton(
@@ -268,6 +318,30 @@ fun PhotoViewerScreen(
                         color = Color.White.copy(alpha = 0.78f),
                         style = MaterialTheme.typography.labelSmall
                     )
+                }
+                if (!currentItem.isVideo && currentObjects.isNotEmpty()) {
+                    IconButton(
+                        onClick = { showObjectBoxes = !showObjectBoxes },
+                        modifier = Modifier.testTag("viewer_objects_overlay_button")
+                    ) {
+                        Icon(
+                            Icons.Filled.CenterFocusWeak,
+                            contentDescription = "Toggle detected objects",
+                            tint = if (showObjectBoxes) Color(0xFF4ADE80) else Color.White
+                        )
+                    }
+                }
+                if (!currentItem.isVideo && currentOcr != null && currentOcr.recognizedText.isNotBlank()) {
+                    IconButton(
+                        onClick = { showOcrDialog = true },
+                        modifier = Modifier.testTag("viewer_ocr_button")
+                    ) {
+                        Icon(
+                            Icons.Outlined.TextSnippet,
+                            contentDescription = "View recognized text",
+                            tint = Color.White
+                        )
+                    }
                 }
                 if (!currentItem.isVideo) {
                     IconButton(onClick = { rotationAngle = (rotationAngle + 90f) % 360f }) {
@@ -392,6 +466,22 @@ fun PhotoViewerScreen(
                                 Icon(Icons.Filled.Label, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text(tag.name, color = Color.White, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+
+                    if (showObjectBoxes && currentObjects.isNotEmpty()) {
+                        currentObjects.take(6).forEach { obj ->
+                            Surface(
+                                color = Color(0xFF14532D).copy(alpha = 0.88f),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text(
+                                    text = "${obj.label} ${(obj.confidence * 100).toInt()}%",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
                             }
                         }
                     }
@@ -527,6 +617,33 @@ fun PhotoViewerScreen(
                 if (items.size <= 1) onBack()
             },
             onDismiss = { showDeleteConfirm = false }
+        )
+    }
+
+    if (showOcrDialog && currentOcr != null) {
+        AlertDialog(
+            onDismissRequest = { showOcrDialog = false },
+            title = {
+                val scripts = currentOcr.detectedScripts.ifBlank { "auto" }
+                Text("Recognized Text ($scripts)")
+            },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(currentOcr.recognizedText, style = MaterialTheme.typography.bodyMedium)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(currentOcr.recognizedText))
+                        viewModel.emitMessage("Copied OCR text")
+                        showOcrDialog = false
+                    }
+                ) { Text("Copy") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOcrDialog = false }) { Text("Close") }
+            }
         )
     }
 }

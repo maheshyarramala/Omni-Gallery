@@ -453,6 +453,7 @@ fun TagVaultAppRoot(
                             initialMediaId = mediaId,
                             orderedMediaIds = activeViewerOrder,
                             viewModel = viewModel,
+                            aiViewModel = aiViewModel,
                             onBack = { navController.popBackStack() },
                             onOpenEditor = { id -> navController.navigate(GalleryRoute.Editor.create(id)) },
                             onOpenVideoPlayer = { id -> navController.navigate(GalleryRoute.VideoPlayer.create(id)) },
@@ -488,6 +489,7 @@ fun TagVaultAppRoot(
                     }
                     composable(GalleryRoute.AiHub.route) {
                         AiHubScreen(
+                            galleryViewModel = viewModel,
                             aiViewModel = aiViewModel,
                             onBack = { navController.popBackStack() },
                             onOpenPeople = { navController.navigate(GalleryRoute.AiPeople.route) },
@@ -538,6 +540,7 @@ fun TagVaultAppRoot(
                         BackgroundRemovalScreen(
                             mediaId = mediaId,
                             viewModel = viewModel,
+                            aiViewModel = aiViewModel,
                             onBack = { navController.popBackStack() }
                         )
                     }

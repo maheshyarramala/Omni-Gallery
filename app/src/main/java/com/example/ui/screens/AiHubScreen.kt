@@ -25,9 +25,11 @@ import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Lock
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -64,12 +67,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.AiModelsCatalog
 import com.example.data.db.AiModelEntity
 import com.example.ui.AiViewModel
+import com.example.ui.GalleryViewModel
 import com.example.ui.components.formatDateTime
 import com.example.ui.components.formatFileSize
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiHubScreen(
+    galleryViewModel: GalleryViewModel,
     aiViewModel: AiViewModel,
     onBack: () -> Unit,
     onOpenPeople: () -> Unit,
@@ -80,23 +85,30 @@ fun AiHubScreen(
 
     val settings by aiViewModel.aiSettings.collectAsStateWithLifecycle()
     val status by aiViewModel.workStatus.collectAsStateWithLifecycle()
+    val activeBackends by aiViewModel.activeBackends.collectAsStateWithLifecycle()
     val publicCount by aiViewModel.publicMediaCount.collectAsStateWithLifecycle()
     val ocrIndexed by aiViewModel.ocrIndexedCount.collectAsStateWithLifecycle()
     val ocrMatches by aiViewModel.ocrMatchCount.collectAsStateWithLifecycle()
     val labelsIndexed by aiViewModel.labelsIndexedCount.collectAsStateWithLifecycle()
+    val objectsIndexed by aiViewModel.objectsIndexedCount.collectAsStateWithLifecycle()
     val embeddingsIndexed by aiViewModel.embeddingsIndexedCount.collectAsStateWithLifecycle()
     val facesIndexed by aiViewModel.facesIndexedCount.collectAsStateWithLifecycle()
     val cleanerIndexed by aiViewModel.cleanerIndexedCount.collectAsStateWithLifecycle()
     val labelSummaries by aiViewModel.labelSummaries.collectAsStateWithLifecycle()
+    val objectSummaries by aiViewModel.objectSummaries.collectAsStateWithLifecycle()
     val personGroups by aiViewModel.personGroups.collectAsStateWithLifecycle()
     val installedModels by aiViewModel.installedModels.collectAsStateWithLifecycle()
+    val protectedFolders by aiViewModel.protectedFolders.collectAsStateWithLifecycle()
+    val allAlbums by galleryViewModel.albumsWithStats.collectAsStateWithLifecycle()
     val modelsBytes by aiViewModel.modelsStorageBytes.collectAsStateWithLifecycle()
     val availableBytes by aiViewModel.availableStorageBytes.collectAsStateWithLifecycle()
     val verifyingModelId by aiViewModel.isVerifyingModelId.collectAsStateWithLifecycle()
 
     var pendingImportModelId by remember { mutableStateOf<String?>(null) }
+    var pendingAuxModelId by remember { mutableStateOf<String?>(null) }
     var showClearAllDialog by remember { mutableStateOf(false) }
     var showClearFacesDialog by remember { mutableStateOf(false) }
+    var showProtectedFoldersDialog by remember { mutableStateOf(false) }
 
     val modelPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -108,7 +120,18 @@ fun AiHubScreen(
         }
     }
 
+    val auxPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val modelId = pendingAuxModelId
+        pendingAuxModelId = null
+        if (uri != null && modelId != null) {
+            aiViewModel.importAuxFile(modelId, uri)
+        }
+    }
+
     val modelsById = remember(installedModels) { installedModels.associateBy { it.modelId } }
+    val protectedByBucket = remember(protectedFolders) { protectedFolders.associateBy { it.bucketId } }
 
     Column(modifier = modifier.fillMaxSize()) {
         TopAppBar(
@@ -152,12 +175,23 @@ fun AiHubScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                "Zero internet permission, zero cloud uploads, zero accounts. Private Vault items are always excluded from AI indexing and cleaning. Face vectors are encrypted with Android Keystore AES-256-GCM.",
+                                "Zero internet permission, zero cloud uploads, zero accounts. Private Vault items, hidden folders, and user-protected folders stay excluded. Face vectors are encrypted with Android Keystore AES-256-GCM.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
+                }
+            }
+
+            // Active Inference Backends Card (Honest Transparency)
+            item {
+                AiSectionCard(title = "Active Offline Engines", icon = Icons.Filled.Shield) {
+                    BackendStatusRow("Smart Search", activeBackends.smartSearchBackend)
+                    BackendStatusRow("OCR", activeBackends.ocrBackend)
+                    BackendStatusRow("Objects", activeBackends.objectDetectionBackend)
+                    BackendStatusRow("People", activeBackends.faceBackend)
+                    BackendStatusRow("Cutouts", activeBackends.segmentationBackend)
                 }
             }
 
@@ -196,7 +230,8 @@ fun AiHubScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         AiStatPill("Indexed", "$labelsIndexed/$publicCount", Modifier.weight(1f))
-                        AiStatPill("OCR Docs", "$ocrMatches", Modifier.weight(1f))
+                        AiStatPill("OCR", "$ocrMatches", Modifier.weight(1f))
+                        AiStatPill("Objects", "${objectSummaries.size}", Modifier.weight(1f))
                         AiStatPill("Labels", "${labelSummaries.size}", Modifier.weight(1f))
                         AiStatPill("People", "${personGroups.size}", Modifier.weight(1f))
                     }
@@ -298,24 +333,47 @@ fun AiHubScreen(
                 }
             }
 
+            // Protected Folders shortcut
+            item {
+                AiSectionCard(title = "Protected Folders", icon = Icons.Filled.FolderSpecial) {
+                    Text(
+                        text = if (protectedFolders.isEmpty()) {
+                            "No extra folders protected yet. Private Vault and hidden albums are always protected automatically."
+                        } else {
+                            "${protectedFolders.size} folder${if (protectedFolders.size == 1) "" else "s"} protected from AI Cleaner (${protectedFolders.count { it.excludeFromIndexing }} also excluded from indexing)."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = { showProtectedFoldersDialog = true },
+                        modifier = Modifier.testTag("ai_manage_protected_folders_button")
+                    ) {
+                        Icon(Icons.Filled.FolderSpecial, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Manage Protected Folders")
+                    }
+                }
+            }
+
             // Feature Toggles
             item {
                 AiSectionCard(title = "AI Features", icon = Icons.Outlined.TextFields) {
                     AiToggleRow(
                         title = "Smart Photo Search",
-                        subtitle = "Natural-language queries & visual descriptors ($embeddingsIndexed indexed)",
+                        subtitle = "Natural-language queries & visual embeddings ($embeddingsIndexed indexed)",
                         checked = settings.smartSearchEnabled,
                         onCheckedChange = { aiViewModel.setSmartSearchEnabled(it) }
                     )
                     AiToggleRow(
-                        title = "OCR Text Recognition",
-                        subtitle = "Detect & search text inside photos and receipts ($ocrIndexed indexed)",
+                        title = "OCR Text Recognition (EN / HI / TE*)",
+                        subtitle = "English & Hindi bundled offline; Telugu via optional PaddleOCR ONNX pack ($ocrIndexed indexed)",
                         checked = settings.ocrEnabled,
                         onCheckedChange = { aiViewModel.setOcrEnabled(it) }
                     )
                     AiToggleRow(
-                        title = "Object Detection & Labels",
-                        subtitle = "Offline scene & object labeling ($labelsIndexed indexed)",
+                        title = "Object Detection & Scene Labels",
+                        subtitle = "Bounding-box detection + image classification ($objectsIndexed boxes, $labelsIndexed labels)",
                         checked = settings.objectDetectionEnabled,
                         onCheckedChange = { aiViewModel.setObjectDetectionEnabled(it) }
                     )
@@ -333,7 +391,7 @@ fun AiHubScreen(
                     )
                     AiToggleRow(
                         title = "AI Gallery Cleaner",
-                        subtitle = "Duplicates, similar shots, blur & large file analysis ($cleanerIndexed indexed)",
+                        subtitle = "Duplicates, similar shots, blur, low-quality & large files ($cleanerIndexed indexed)",
                         checked = settings.cleanerEnabled,
                         onCheckedChange = { aiViewModel.setCleanerEnabled(it) }
                     )
@@ -344,16 +402,19 @@ fun AiHubScreen(
             item {
                 AiSectionCard(title = "Optional ONNX Model Packs", icon = Icons.Outlined.Memory) {
                     Text(
-                        text = "Built-in offline engines work immediately with zero downloads. Optionally import SHA-256 verified .onnx model packs from device storage.\nInstalled: ${formatFileSize(modelsBytes)} • Free: ${formatFileSize(availableBytes)}",
+                        text = "Built-in offline engines work immediately. Optionally import .onnx model packs from device storage. Imported models stay Unvalidated until you tap Validate to verify tensor shapes and execute ONNX Runtime.\nInstalled: ${formatFileSize(modelsBytes)} • Free: ${formatFileSize(availableBytes)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     AiModelsCatalog.entries.forEachIndexed { idx, spec ->
                         val record = modelsById[spec.modelId]
-                        val isInstalled = record?.status == AiModelEntity.STATUS_INSTALLED
+                        val isVerifiedActive = record?.status == AiModelEntity.STATUS_VERIFIED_ACTIVE && record.inferenceValidated
+                        val isInstalledUnvalidated = record?.status == AiModelEntity.STATUS_INSTALLED
+                        val isIncompatible = record?.status == AiModelEntity.STATUS_INCOMPATIBLE
                         val isCorrupted = record?.status == AiModelEntity.STATUS_CORRUPTED
                         val isBusy = verifyingModelId == spec.modelId
+                        val hasAux = !record?.auxFileName.isNullOrBlank()
 
                         Column(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -376,25 +437,49 @@ fun AiHubScreen(
                                 }
                                 if (isBusy) {
                                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                } else if (isInstalled) {
-                                    Icon(Icons.Filled.CheckCircle, contentDescription = "Installed", tint = MaterialTheme.colorScheme.primary)
-                                } else if (isCorrupted) {
-                                    Icon(Icons.Filled.Warning, contentDescription = "Corrupted", tint = MaterialTheme.colorScheme.error)
+                                } else if (isVerifiedActive) {
+                                    Icon(Icons.Filled.CheckCircle, contentDescription = "Verified Active", tint = MaterialTheme.colorScheme.primary)
+                                } else if (isCorrupted || isIncompatible) {
+                                    Icon(Icons.Filled.Warning, contentDescription = "Error", tint = MaterialTheme.colorScheme.error)
                                 }
                             }
                             Text(
-                                text = "Weights: ${spec.weightLicense}",
+                                text = "Input: ${spec.expectedInputHint}\nOutput: ${spec.expectedOutputHint}\nWeights: ${spec.weightLicense}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (record != null) {
+                                val badgeText = when {
+                                    isVerifiedActive -> "VERIFIED ACTIVE"
+                                    isIncompatible -> "INCOMPATIBLE CONTRACT"
+                                    isCorrupted -> "CORRUPTED"
+                                    isInstalledUnvalidated -> "INSTALLED (Unvalidated — tap Validate)"
+                                    else -> record.status
+                                }
+                                val badgeColor = when {
+                                    isVerifiedActive -> MaterialTheme.colorScheme.primary
+                                    isCorrupted || isIncompatible -> MaterialTheme.colorScheme.error
+                                    else -> MaterialTheme.colorScheme.tertiary
+                                }
                                 Text(
-                                    text = "Status: ${record.status} • Size: ${formatFileSize(record.sizeBytes)}",
+                                    text = "$badgeText • ${formatFileSize(record.sizeBytes)}" +
+                                        if (hasAux) " • Companion file ready" else "",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isCorrupted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = badgeColor
                                 )
+                                if (record.inputShapeInfo.isNotBlank() || record.outputShapeInfo.isNotBlank()) {
+                                    Text(
+                                        text = "Observed: ${record.inputShapeInfo} → ${record.outputShapeInfo}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 OutlinedButton(
                                     onClick = {
                                         pendingImportModelId = spec.modelId
@@ -405,16 +490,37 @@ fun AiHubScreen(
                                 ) {
                                     Icon(Icons.Filled.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(if (record == null) "Import .onnx" else "Replace")
+                                    Text(if (record == null || record.localFileName.isNullOrBlank()) "Import .onnx" else "Replace")
                                 }
-                                if (record != null) {
+                                if (spec.auxFileLabel != null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            pendingAuxModelId = spec.modelId
+                                            auxPickerLauncher.launch(arrayOf("text/plain", "*/*"))
+                                        },
+                                        enabled = !isBusy,
+                                        modifier = Modifier.testTag("model_aux_${spec.modelId}")
+                                    ) {
+                                        Text(if (hasAux) "Replace dict" else spec.auxFileLabel)
+                                    }
+                                }
+                            }
+                            if (record != null && !record.localFileName.isNullOrBlank()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilledTonalButton(
+                                        onClick = { aiViewModel.validateModel(spec.modelId) },
+                                        enabled = !isBusy,
+                                        modifier = Modifier.testTag("model_validate_${spec.modelId}")
+                                    ) {
+                                        Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Validate")
+                                    }
                                     OutlinedButton(
                                         onClick = { aiViewModel.verifyModel(spec.modelId) },
                                         enabled = !isBusy
                                     ) {
-                                        Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Verify")
+                                        Text("SHA-256")
                                     }
                                     IconButton(
                                         onClick = { aiViewModel.deleteModel(spec.modelId) },
@@ -476,6 +582,70 @@ fun AiHubScreen(
         }
     }
 
+    if (showProtectedFoldersDialog) {
+        AlertDialog(
+            onDismissRequest = { showProtectedFoldersDialog = false },
+            title = { Text("Protected Folders") },
+            text = {
+                if (allAlbums.isEmpty()) {
+                    Text("No albums found yet.")
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(allAlbums.size) { index ->
+                            val album = allAlbums[index]
+                            val entry = protectedByBucket[album.bucketId]
+                            val isProtected = entry != null
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Checkbox(
+                                    checked = isProtected,
+                                    onCheckedChange = { checked ->
+                                        aiViewModel.toggleProtectedFolder(
+                                            bucketId = album.bucketId,
+                                            folderName = album.name,
+                                            protect = checked,
+                                            excludeFromIndexing = entry?.excludeFromIndexing ?: false
+                                        )
+                                    }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(album.name, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        "${album.itemCount} items",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (isProtected) {
+                                    TextButton(
+                                        onClick = {
+                                            aiViewModel.toggleProtectedFolder(
+                                                bucketId = album.bucketId,
+                                                folderName = album.name,
+                                                protect = true,
+                                                excludeFromIndexing = !entry.excludeFromIndexing
+                                            )
+                                        }
+                                    ) {
+                                        Text(
+                                            if (entry.excludeFromIndexing) "No AI" else "Clean-only",
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showProtectedFoldersDialog = false }) { Text("Done") }
+            }
+        )
+    }
+
     if (showClearFacesDialog) {
         AlertDialog(
             onDismissRequest = { showClearFacesDialog = false },
@@ -497,7 +667,7 @@ fun AiHubScreen(
         AlertDialog(
             onDismissRequest = { showClearAllDialog = false },
             title = { Text("Clear all AI data?") },
-            text = { Text("This removes OCR text, AI object labels, visual embeddings, encrypted face groups, and cleaner metrics. Your photos and manual tags are never deleted.") },
+            text = { Text("This removes OCR text, AI object detections & labels, visual embeddings, encrypted face groups, and cleaner metrics. Your photos and manual tags are never deleted.") },
             confirmButton = {
                 TextButton(onClick = {
                     showClearAllDialog = false
@@ -507,6 +677,28 @@ fun AiHubScreen(
             dismissButton = {
                 TextButton(onClick = { showClearAllDialog = false }) { Text("Cancel") }
             }
+        )
+    }
+}
+
+@Composable
+private fun BackendStatusRow(feature: String, backend: String) {
+    Row(
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = feature,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.width(86.dp)
+        )
+        Text(
+            text = backend,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
         )
     }
 }
@@ -569,7 +761,7 @@ private fun AiStatPill(label: String, value: String, modifier: Modifier = Modifi
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
         ) {
-            Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1)
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
     }

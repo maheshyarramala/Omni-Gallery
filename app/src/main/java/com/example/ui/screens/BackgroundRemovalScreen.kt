@@ -31,6 +31,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,6 +39,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,19 +55,28 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.BackgroundRemovalProcessor
 import com.example.ai.CutoutBackgroundMode
 import com.example.ai.OfflineVisionAnalyzers
 import com.example.data.media.ImageEditorProcessor
+import com.example.ui.AiViewModel
 import com.example.ui.GalleryViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+private enum class SegmentationEngineMode(val label: String) {
+    PERSON_MLKIT("Person (ML Kit)"),
+    GENERAL_U2NET("Object (U²-NetP ONNX)")
+}
 
 @Composable
 fun BackgroundRemovalScreen(
     mediaId: Long,
     viewModel: GalleryViewModel,
+    aiViewModel: AiViewModel,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -73,16 +85,22 @@ fun BackgroundRemovalScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val media = remember(mediaId) { viewModel.getMediaItemById(mediaId) }
+    val u2NetReady by aiViewModel.u2NetReady.collectAsStateWithLifecycle()
 
     if (media == null) {
         LaunchedEffect(Unit) { onBack() }
         return
     }
 
+    var engineMode by remember { mutableStateOf(SegmentationEngineMode.PERSON_MLKIT) }
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var alphaMask by remember { mutableStateOf<FloatArray?>(null) }
+    var rawAlphaMask by remember { mutableStateOf<FloatArray?>(null) }
     var cutoutBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var selectedMode by remember { mutableStateOf(CutoutBackgroundMode.TRANSPARENT) }
+    var edgeThreshold by remember { mutableFloatStateOf(0.50f) }
+    var edgeSoftness by remember { mutableFloatStateOf(0.25f) }
+    var erodeDilateRadius by remember { mutableIntStateOf(0) }
+    var showRefinement by remember { mutableStateOf(false) }
     var showOriginal by remember { mutableStateOf(false) }
     var isProcessing by remember { mutableStateOf(true) }
     var isSaving by remember { mutableStateOf(false) }
@@ -105,30 +123,67 @@ fun BackgroundRemovalScreen(
                 maxDim = 1280
             ) ?: throw IllegalStateException("Could not decode image")
             sourceBitmap = loaded
-            val mask = withContext(Dispatchers.Default) {
-                analyzer.segmentSubject(loaded)
+        } catch (err: Throwable) {
+            errorMessage = err.message ?: "Failed to load image"
+            isProcessing = false
+        }
+    }
+
+    LaunchedEffect(sourceBitmap, engineMode, u2NetReady) {
+        val loaded = sourceBitmap ?: return@LaunchedEffect
+        isProcessing = true
+        errorMessage = null
+        try {
+            val mask: FloatArray? = when (engineMode) {
+                SegmentationEngineMode.PERSON_MLKIT -> {
+                    withContext(Dispatchers.Default) { analyzer.segmentSubject(loaded) }
+                }
+                SegmentationEngineMode.GENERAL_U2NET -> {
+                    if (!u2NetReady) {
+                        errorMessage = "U²-NetP ONNX is not installed/validated. Import & validate it in Offline AI Studio to enable general object cutouts."
+                        null
+                    } else {
+                        aiViewModel.segmentObjectWithU2Net(loaded)
+                            .onFailure { errorMessage = it.message ?: "U²-NetP segmentation failed" }
+                            .getOrNull()
+                    }
+                }
             }
-            alphaMask = mask
-            if (mask == null) {
-                errorMessage = "No subject mask detected. Try a portrait or clearer foreground."
+            rawAlphaMask = mask
+            if (mask == null && errorMessage == null) {
+                errorMessage = "No subject mask detected. Try a portrait or switch to U²-NetP for objects."
             }
         } catch (err: Throwable) {
             errorMessage = err.message ?: "Segmentation failed"
+            rawAlphaMask = null
         } finally {
             isProcessing = false
         }
     }
 
-    LaunchedEffect(sourceBitmap, alphaMask, selectedMode) {
+    LaunchedEffect(sourceBitmap, rawAlphaMask, selectedMode, edgeThreshold, edgeSoftness, erodeDilateRadius) {
         val src = sourceBitmap ?: return@LaunchedEffect
-        val mask = alphaMask ?: return@LaunchedEffect
+        val mask = rawAlphaMask ?: run {
+            cutoutBitmap = null
+            return@LaunchedEffect
+        }
         isProcessing = true
         val rendered = withContext(Dispatchers.Default) {
+            val refined = BackgroundRemovalProcessor.refineMask(
+                mask = mask,
+                width = src.width,
+                height = src.height,
+                threshold = edgeThreshold,
+                softness = edgeSoftness,
+                erodeDilateRadius = erodeDilateRadius
+            )
             BackgroundRemovalProcessor.compositeSubjectMask(
                 source = src,
-                mask = mask,
+                mask = refined,
                 mode = selectedMode,
-                solidColor = BackgroundRemovalProcessor.solidColorForMode(selectedMode)
+                solidColor = BackgroundRemovalProcessor.solidColorForMode(selectedMode),
+                softEdgeLow = 0.02f,
+                softEdgeHigh = 0.98f
             )
         }
         cutoutBitmap = rendered
@@ -196,7 +251,7 @@ fun BackgroundRemovalScreen(
             ) {
                 Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(if (isSaving) "Saving…" else "Save Copy")
+                Text(if (isSaving) "Saving…" else "Save")
             }
         }
 
@@ -207,7 +262,6 @@ fun BackgroundRemovalScreen(
                 .fillMaxWidth()
                 .padding(16.dp)
         ) {
-            // Checkerboard backdrop for transparent PNG preview
             if (!showOriginal && selectedMode == CutoutBackgroundMode.TRANSPARENT && cutoutBitmap != null) {
                 CheckerboardCanvas(modifier = Modifier.fillMaxSize())
             }
@@ -264,14 +318,68 @@ fun BackgroundRemovalScreen(
                 .navigationBarsPadding()
         ) {
             Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(16.dp)
             ) {
-                Text(
-                    "Background (original is always preserved)",
-                    color = Color.White.copy(alpha = 0.85f),
-                    style = MaterialTheme.typography.labelLarge
-                )
+                // Segmentation Engine Selector
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    SegmentationEngineMode.entries.forEach { em ->
+                        FilterChip(
+                            selected = engineMode == em,
+                            onClick = { engineMode = em },
+                            label = {
+                                val suffix = if (em == SegmentationEngineMode.GENERAL_U2NET && !u2NetReady) " (Import)" else ""
+                                Text("${em.label}$suffix")
+                            },
+                            modifier = Modifier.testTag("bg_engine_${em.name.lowercase()}")
+                        )
+                    }
+                    TextButton(
+                        onClick = { showRefinement = !showRefinement },
+                        modifier = Modifier.testTag("bg_refine_toggle")
+                    ) {
+                        Text(if (showRefinement) "Hide Edges" else "Refine Edges", color = Color.White)
+                    }
+                }
+
+                if (showRefinement) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text("Threshold: ${(edgeThreshold * 100).roundToInt()}%", color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(105.dp))
+                            Slider(value = edgeThreshold, onValueChange = { edgeThreshold = it }, valueRange = 0.1f..0.9f, modifier = Modifier.weight(1f))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text("Feather: ${(edgeSoftness * 100).roundToInt()}%", color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(105.dp))
+                            Slider(value = edgeSoftness, onValueChange = { edgeSoftness = it }, valueRange = 0f..0.8f, modifier = Modifier.weight(1f))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text("Edge Shift: ${if (erodeDilateRadius > 0) "+" else ""}$erodeDilateRadius", color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(105.dp))
+                            Slider(
+                                value = erodeDilateRadius.toFloat(),
+                                onValueChange = { erodeDilateRadius = it.roundToInt() },
+                                valueRange = -3f..3f,
+                                steps = 5,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                            TextButton(onClick = {
+                                edgeThreshold = 0.50f
+                                edgeSoftness = 0.25f
+                                erodeDilateRadius = 0
+                            }) {
+                                Text("Reset Edges", color = Color.White.copy(alpha = 0.8f))
+                            }
+                        }
+                    }
+                }
+
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
@@ -289,9 +397,9 @@ fun BackgroundRemovalScreen(
                 }
                 Text(
                     text = if (selectedMode == CutoutBackgroundMode.TRANSPARENT) {
-                        "Exports a transparent PNG into Pictures/Omni Gallery Cutouts/"
+                        "Exports a transparent PNG into Pictures/Omni Gallery Cutouts/ (original preserved)"
                     } else {
-                        "Exports a new JPEG copy into Pictures/Omni Gallery Cutouts/"
+                        "Exports a new JPEG copy into Pictures/Omni Gallery Cutouts/ (original preserved)"
                     },
                     color = Color.White.copy(alpha = 0.65f),
                     style = MaterialTheme.typography.labelSmall

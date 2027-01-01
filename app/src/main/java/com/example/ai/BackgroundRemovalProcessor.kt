@@ -29,6 +29,109 @@ enum class CutoutBackgroundMode(val label: String) {
  */
 object BackgroundRemovalProcessor {
 
+    /**
+     * Pure-Kotlin alpha mask refinement:
+     * 1. Morphological shrink/expand (erode if < 0, dilate if > 0) using separable min/max filter
+     * 2. Separable box-blur feathering for soft edges
+     * 3. Threshold remapping around [threshold] with [softness] transition band
+     */
+    fun refineMask(
+        mask: FloatArray,
+        width: Int,
+        height: Int,
+        threshold: Float = 0.50f,
+        softness: Float = 0.25f,
+        erodeDilateRadius: Int = 0
+    ): FloatArray {
+        require(mask.size == width * height) { "Mask size ${mask.size} does not match ${width}x${height}" }
+        val radius = erodeDilateRadius.coerceIn(-4, 4)
+        var current = if (radius != 0) {
+            morphologicalFilter(mask, width, height, radius)
+        } else {
+            mask.copyOf()
+        }
+
+        val featherRadius = (softness * 6f).toInt().coerceIn(0, 4)
+        if (featherRadius > 0) {
+            current = boxBlurSeparable(current, width, height, featherRadius)
+        }
+
+        val halfBand = (softness * 0.45f).coerceIn(0.02f, 0.45f)
+        val low = (threshold - halfBand).coerceIn(0f, 0.98f)
+        val high = (threshold + halfBand).coerceIn(low + 0.02f, 1f)
+        val span = high - low
+
+        val out = FloatArray(current.size)
+        for (i in current.indices) {
+            out[i] = ((current[i] - low) / span).coerceIn(0f, 1f)
+        }
+        return out
+    }
+
+    private fun morphologicalFilter(src: FloatArray, w: Int, h: Int, signedRadius: Int): FloatArray {
+        val dilate = signedRadius > 0
+        val r = kotlin.math.abs(signedRadius)
+        val temp = FloatArray(src.size)
+        val out = FloatArray(src.size)
+
+        // Horizontal pass
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                var best = src[row + x]
+                val x0 = (x - r).coerceAtLeast(0)
+                val x1 = (x + r).coerceAtMost(w - 1)
+                for (kx in x0..x1) {
+                    val v = src[row + kx]
+                    best = if (dilate) maxOf(best, v) else minOf(best, v)
+                }
+                temp[row + x] = best
+            }
+        }
+        // Vertical pass
+        for (y in 0 until h) {
+            val y0 = (y - r).coerceAtLeast(0)
+            val y1 = (y + r).coerceAtMost(h - 1)
+            val row = y * w
+            for (x in 0 until w) {
+                var best = temp[row + x]
+                for (ky in y0..y1) {
+                    val v = temp[ky * w + x]
+                    best = if (dilate) maxOf(best, v) else minOf(best, v)
+                }
+                out[row + x] = best
+            }
+        }
+        return out
+    }
+
+    private fun boxBlurSeparable(src: FloatArray, w: Int, h: Int, r: Int): FloatArray {
+        val temp = FloatArray(src.size)
+        val out = FloatArray(src.size)
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                val x0 = (x - r).coerceAtLeast(0)
+                val x1 = (x + r).coerceAtMost(w - 1)
+                var sum = 0f
+                for (kx in x0..x1) sum += src[row + kx]
+                temp[row + x] = sum / (x1 - x0 + 1)
+            }
+        }
+        for (y in 0 until h) {
+            val y0 = (y - r).coerceAtLeast(0)
+            val y1 = (y + r).coerceAtMost(h - 1)
+            val count = (y1 - y0 + 1).toFloat()
+            val row = y * w
+            for (x in 0 until w) {
+                var sum = 0f
+                for (ky in y0..y1) sum += temp[ky * w + x]
+                out[row + x] = sum / count
+            }
+        }
+        return out
+    }
+
     fun compositeSubjectMask(
         source: Bitmap,
         mask: FloatArray,

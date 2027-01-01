@@ -1,21 +1,27 @@
 package com.example.ui
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.TagVaultApplication
+import com.example.ai.AiActiveBackends
 import com.example.ai.AiCoordinator
 import com.example.ai.AiWorkStatus
 import com.example.ai.CleanerReport
 import com.example.ai.GalleryCleanerAnalyzer
 import com.example.ai.SemanticSearchEngine
 import com.example.ai.SmartSearchMatch
+import com.example.data.db.AiDetectedObjectEntity
+import com.example.data.db.AiEmbeddingEntity
 import com.example.data.db.AiFaceEntity
 import com.example.data.db.AiLabelSummary
 import com.example.data.db.AiModelEntity
+import com.example.data.db.AiObjectSummary
 import com.example.data.db.AiOcrTextEntity
 import com.example.data.db.AiPhotoLabelEntity
+import com.example.data.db.AiProtectedFolderEntity
 import com.example.data.db.PersonGroupWithStats
 import com.example.data.model.MediaItemUi
 import com.example.data.prefs.AiSettings
@@ -55,6 +61,15 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     private val _isVerifyingModelId = MutableStateFlow<String?>(null)
     val isVerifyingModelId: StateFlow<String?> = _isVerifyingModelId.asStateFlow()
 
+    private val _activeBackends = MutableStateFlow(AiActiveBackends())
+    val activeBackends: StateFlow<AiActiveBackends> = _activeBackends.asStateFlow()
+
+    private val _u2NetReady = MutableStateFlow(false)
+    val u2NetReady: StateFlow<Boolean> = _u2NetReady.asStateFlow()
+
+    private val _clipReady = MutableStateFlow(false)
+    val clipReady: StateFlow<Boolean> = _clipReady.asStateFlow()
+
     val aiSettings: StateFlow<AiSettings> = aiPrefs.settingsFlow.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
@@ -76,6 +91,9 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     val labelsIndexedCount: StateFlow<Int> = aiDao.observeLabelsIndexedCount(AiCoordinator.LABELS_VERSION)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
+    val objectsIndexedCount: StateFlow<Int> = aiDao.observeObjectsIndexedCount(AiCoordinator.OBJECTS_VERSION)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
     val embeddingsIndexedCount: StateFlow<Int> = aiDao.observeEmbeddingsIndexedCount(AiCoordinator.EMBEDDING_VERSION)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
@@ -88,8 +106,25 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     val labelSummaries: StateFlow<List<AiLabelSummary>> = aiDao.observeLabelSummaries()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val objectSummaries: StateFlow<List<AiObjectSummary>> = aiDao.observeObjectSummaries()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val activeLabelsByMedia: StateFlow<Map<Long, List<AiPhotoLabelEntity>>> = aiDao.observeActiveLabels()
         .map { list -> list.groupBy { it.mediaId } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val detectedObjectsByMedia: StateFlow<Map<Long, List<AiDetectedObjectEntity>>> =
+        aiDao.observeAllDetectedObjects()
+            .map { list -> list.groupBy { it.mediaId } }
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val allEmbeddingsList: StateFlow<List<AiEmbeddingEntity>> = aiDao.observeAllEmbeddings()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val embeddingsByMedia: StateFlow<Map<Long, AiEmbeddingEntity>> = allEmbeddingsList
+        .map { list -> list.associateBy { it.mediaId } }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
@@ -104,17 +139,38 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     val installedModels: StateFlow<List<AiModelEntity>> = aiDao.observeModels()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val protectedFolders: StateFlow<List<AiProtectedFolderEntity>> = aiDao.observeProtectedFolders()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val cleanerReport: StateFlow<CleanerReport> = combine(
         repository.allEnrichedMedia,
-        aiDao.observeAllCleanerMetrics()
-    ) { media, metrics ->
+        aiDao.observeAllCleanerMetrics(),
+        protectedFolders
+    ) { media, metrics, protected ->
+        val protectedIds = protected.mapTo(HashSet()) { it.bucketId }
         GalleryCleanerAnalyzer.buildReport(
             mediaItems = media,
-            metricsByMedia = metrics.associateBy { it.mediaId }
+            metricsByMedia = metrics.associateBy { it.mediaId },
+            protectedBucketIds = protectedIds
         )
     }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), CleanerReport())
+
+    init {
+        viewModelScope.launch {
+            installedModels.collect {
+                refreshActiveBackends()
+            }
+        }
+        refreshActiveBackends()
+    }
+
+    fun refreshActiveBackends() = viewModelScope.launch {
+        _activeBackends.value = coordinator.getActiveBackends()
+        _u2NetReady.value = coordinator.isU2NetReady()
+        _clipReady.value = coordinator.isMobileClipReady()
+    }
 
     fun observeFacesForPerson(personId: Long): Flow<List<AiFaceEntity>> =
         aiDao.observeFacesForPerson(personId)
@@ -125,18 +181,43 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     fun observeLabelsForMedia(mediaId: Long): Flow<List<AiPhotoLabelEntity>> =
         aiDao.observeLabelsForMedia(mediaId)
 
+    fun observeDetectedObjectsForMedia(mediaId: Long): Flow<List<AiDetectedObjectEntity>> =
+        aiDao.observeDetectedObjectsForMedia(mediaId)
+
     fun computeSmartSearch(
         query: String,
-        mediaItems: List<MediaItemUi>
+        mediaItems: List<MediaItemUi>,
+        queryVector: FloatArray? = null,
+        queryModelId: String? = null
     ): List<SmartSearchMatch> {
         if (!aiSettings.value.smartSearchEnabled) return emptyList()
         return SemanticSearchEngine.search(
             query = query,
             mediaItems = mediaItems,
             labelsByMedia = activeLabelsByMedia.value,
-            ocrByMedia = ocrByMedia.value
+            ocrByMedia = ocrByMedia.value,
+            objectsByMedia = detectedObjectsByMedia.value,
+            queryVector = queryVector,
+            queryModelId = queryModelId,
+            embeddingsByMedia = embeddingsByMedia.value
         )
     }
+
+    suspend fun computeTextQueryEmbedding(query: String): Pair<String, FloatArray>? {
+        if (query.trim().length < 2) return null
+        return coordinator.computeTextQueryEmbedding(query)
+    }
+
+    fun findVisuallySimilar(mediaId: Long, topK: Int = 20): List<Pair<Long, Float>> {
+        return SemanticSearchEngine.findVisuallySimilar(
+            targetMediaId = mediaId,
+            embeddings = allEmbeddingsList.value,
+            topK = topK
+        )
+    }
+
+    suspend fun segmentObjectWithU2Net(bitmap: Bitmap): Result<FloatArray> =
+        coordinator.segmentGeneralObject(bitmap)
 
     fun emitMessage(msg: String) {
         _snackbar.tryEmit(msg)
@@ -173,6 +254,28 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
             emitMessage("Face grouping enabled. Tap Scan Now to analyze photos locally.")
         } else {
             emitMessage("Face recognition paused. You can also clear saved face data anytime.")
+        }
+    }
+
+    // ---- Protected Folders ----
+    fun toggleProtectedFolder(
+        bucketId: Long,
+        folderName: String,
+        protect: Boolean,
+        excludeFromIndexing: Boolean = false
+    ) = viewModelScope.launch {
+        if (protect) {
+            aiDao.upsertProtectedFolder(
+                AiProtectedFolderEntity(
+                    bucketId = bucketId,
+                    folderName = folderName,
+                    excludeFromIndexing = excludeFromIndexing
+                )
+            )
+            emitMessage("Protected folder \"$folderName\" from AI Cleaner")
+        } else {
+            aiDao.removeProtectedFolder(bucketId)
+            emitMessage("Removed protection from \"$folderName\"")
         }
     }
 
@@ -287,7 +390,8 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         modelManager.importModelFromUri(modelId, uri)
             .onSuccess { model ->
                 refreshStorageStats()
-                emitMessage("Installed ${model.displayName} (SHA-256 verified)")
+                refreshActiveBackends()
+                emitMessage("Installed ${model.displayName} (tap Validate to verify tensor contract)")
             }
             .onFailure { err ->
                 emitMessage("Import failed: ${err.message ?: "Invalid model file"}")
@@ -295,9 +399,35 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         _isVerifyingModelId.value = null
     }
 
+    fun importAuxFile(modelId: String, uri: Uri) = viewModelScope.launch {
+        _isVerifyingModelId.value = modelId
+        modelManager.importAuxFileFromUri(modelId, uri)
+            .onSuccess { file ->
+                refreshStorageStats()
+                refreshActiveBackends()
+                emitMessage("Imported companion file: ${file.name}")
+            }
+            .onFailure { err ->
+                emitMessage("Companion import failed: ${err.message ?: "Invalid file"}")
+            }
+        _isVerifyingModelId.value = null
+    }
+
+    fun validateModel(modelId: String) = viewModelScope.launch {
+        _isVerifyingModelId.value = modelId
+        val result = coordinator.validateInstalledModel(modelId)
+        refreshActiveBackends()
+        emitMessage(
+            if (result.isValid) "Model verified & active! ${result.contract?.inputSummary.orEmpty()}"
+            else "Incompatible model: ${result.reason}"
+        )
+        _isVerifyingModelId.value = null
+    }
+
     fun verifyModel(modelId: String) = viewModelScope.launch {
         _isVerifyingModelId.value = modelId
         val ok = modelManager.verifyInstalledModel(modelId)
+        refreshActiveBackends()
         emitMessage(
             if (ok) "Model integrity verified (SHA-256 OK)"
             else "Integrity check failed — model flagged as corrupted"
@@ -309,6 +439,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         coordinator.releaseOnnxSessions()
         modelManager.deleteModel(modelId)
         refreshStorageStats()
+        refreshActiveBackends()
         emitMessage("Removed optional ONNX model")
     }
 }

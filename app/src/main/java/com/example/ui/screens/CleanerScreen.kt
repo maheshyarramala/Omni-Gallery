@@ -28,9 +28,11 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -56,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.example.ai.CleanerFlaggedItem
 import com.example.ai.CleanerGroup
 import com.example.data.model.MediaItemUi
 import com.example.ui.AiViewModel
@@ -67,6 +70,7 @@ private enum class CleanerCategory(val label: String) {
     DUPLICATES("Duplicates"),
     SIMILAR("Similar"),
     BLURRY("Blurry"),
+    LOW_QUALITY("Low Quality"),
     SCREENSHOTS("Screenshots"),
     DOCUMENTS("Documents"),
     LARGE("Large Files")
@@ -85,11 +89,15 @@ fun CleanerScreen(
 
     val report by aiViewModel.cleanerReport.collectAsStateWithLifecycle()
     val allMedia by galleryViewModel.allEnrichedMedia.collectAsStateWithLifecycle()
+    val allAlbums by galleryViewModel.albumsWithStats.collectAsStateWithLifecycle()
+    val protectedFolders by aiViewModel.protectedFolders.collectAsStateWithLifecycle()
     val mediaById = remember(allMedia) { allMedia.associateBy { it.id } }
+    val protectedIds = remember(protectedFolders) { protectedFolders.mapTo(HashSet()) { it.bucketId } }
 
     var activeCategory by remember { mutableStateOf(CleanerCategory.DUPLICATES) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showConfirmDelete by remember { mutableStateOf(false) }
+    var showProtectedDialog by remember { mutableStateOf(false) }
 
     val selectedBytes = remember(selectedIds, mediaById) {
         selectedIds.sumOf { mediaById[it]?.sizeBytes ?: 0L }
@@ -111,6 +119,12 @@ fun CleanerScreen(
                 }
             },
             actions = {
+                IconButton(
+                    onClick = { showProtectedDialog = true },
+                    modifier = Modifier.testTag("cleaner_protected_folders_button")
+                ) {
+                    Icon(Icons.Filled.FolderSpecial, contentDescription = "Protected folders")
+                }
                 FilledTonalButton(
                     onClick = { aiViewModel.runImmediateScan(forceAll = false) },
                     modifier = Modifier.padding(end = 8.dp)
@@ -140,8 +154,11 @@ fun CleanerScreen(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
+                    val protectedSuffix = if (report.protectedCountExcluded > 0) {
+                        " • ${report.protectedCountExcluded} protected/vault excluded"
+                    } else ""
                     Text(
-                        "Nothing is ever auto-deleted. Items move safely to Recycle Bin.",
+                        "Nothing is ever auto-deleted. Items move safely to Recycle Bin.$protectedSuffix",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -162,6 +179,7 @@ fun CleanerScreen(
                     CleanerCategory.DUPLICATES -> report.exactDuplicates.size
                     CleanerCategory.SIMILAR -> report.visuallySimilar.size
                     CleanerCategory.BLURRY -> report.blurryPhotos.size
+                    CleanerCategory.LOW_QUALITY -> report.lowQualityPhotos.size
                     CleanerCategory.SCREENSHOTS -> report.screenshots.size
                     CleanerCategory.DOCUMENTS -> report.documents.size
                     CleanerCategory.LARGE -> report.largeFiles.size
@@ -206,6 +224,7 @@ fun CleanerScreen(
 
                 CleanerCategory.BLURRY -> CleanerFlatList(
                     items = report.blurryPhotos,
+                    explanations = report.explanationsByMediaId,
                     emptyTitle = "No blurry photos detected",
                     emptySubtitle = "Laplacian sharpness analysis flags soft-focus shots for review.",
                     selectedIds = selectedIds,
@@ -213,8 +232,19 @@ fun CleanerScreen(
                     onOpenMedia = onOpenMedia
                 )
 
+                CleanerCategory.LOW_QUALITY -> CleanerFlatList(
+                    items = report.lowQualityPhotos,
+                    explanations = report.explanationsByMediaId,
+                    emptyTitle = "No low-quality photos found",
+                    emptySubtitle = "Combines resolution, file compression, and sharpness scoring offline.",
+                    selectedIds = selectedIds,
+                    onToggleSelect = ::toggleSelect,
+                    onOpenMedia = onOpenMedia
+                )
+
                 CleanerCategory.SCREENSHOTS -> CleanerFlatList(
                     items = report.screenshots,
+                    explanations = report.explanationsByMediaId,
                     emptyTitle = "No screenshots found",
                     emptySubtitle = "Review old screenshots to quickly reclaim device space.",
                     selectedIds = selectedIds,
@@ -224,6 +254,7 @@ fun CleanerScreen(
 
                 CleanerCategory.DOCUMENTS -> CleanerFlatList(
                     items = report.documents,
+                    explanations = report.explanationsByMediaId,
                     emptyTitle = "No document photos detected",
                     emptySubtitle = "Photos with substantial OCR text or paper/receipt labels appear here.",
                     selectedIds = selectedIds,
@@ -233,6 +264,7 @@ fun CleanerScreen(
 
                 CleanerCategory.LARGE -> CleanerFlatList(
                     items = report.largeFiles,
+                    explanations = report.explanationsByMediaId,
                     emptyTitle = "No large files (≥20 MB)",
                     emptySubtitle = "Large videos and high-res photos appear here sorted by size.",
                     selectedIds = selectedIds,
@@ -282,6 +314,57 @@ fun CleanerScreen(
                 }
             }
         }
+    }
+
+    if (showProtectedDialog) {
+        AlertDialog(
+            onDismissRequest = { showProtectedDialog = false },
+            title = { Text("Protect Folders from Cleaner") },
+            text = {
+                if (allAlbums.isEmpty()) {
+                    Text("No albums available.")
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(allAlbums.size) { index ->
+                            val album = allAlbums[index]
+                            val checked = album.bucketId in protectedIds
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        aiViewModel.toggleProtectedFolder(
+                                            bucketId = album.bucketId,
+                                            folderName = album.name,
+                                            protect = !checked
+                                        )
+                                    }
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { c ->
+                                        aiViewModel.toggleProtectedFolder(
+                                            bucketId = album.bucketId,
+                                            folderName = album.name,
+                                            protect = c
+                                        )
+                                    }
+                                )
+                                Text(album.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                Text(
+                                    "${album.itemCount}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showProtectedDialog = false }) { Text("Done") }
+            }
+        )
     }
 
     if (showConfirmDelete) {
@@ -342,12 +425,24 @@ private fun CleanerGroupList(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(group.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Save ~${formatFileSize(group.reclaimableBytes)}",
+                                "${group.title} • ${group.confidencePercent}% match",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "Save ~${formatFileSize(group.reclaimableBytes)}" +
+                                    if (group.keepReason.isNotBlank()) " • ${group.keepReason}" else "",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (group.explanation.isNotBlank()) {
+                                Text(
+                                    group.explanation,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                         TextButton(onClick = { onSelectAllSuggested(group) }) {
                             Text("Select Extras")
@@ -446,6 +541,7 @@ private fun CleanerGroupList(
 @Composable
 private fun CleanerFlatList(
     items: List<MediaItemUi>,
+    explanations: Map<Long, CleanerFlaggedItem>,
     emptyTitle: String,
     emptySubtitle: String,
     selectedIds: Set<Long>,
@@ -464,6 +560,7 @@ private fun CleanerFlatList(
     ) {
         items(items, key = { it.id }) { item ->
             val isSelected = item.id in selectedIds
+            val flagged = explanations[item.id]
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = if (isSelected) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
@@ -494,6 +591,15 @@ private fun CleanerFlatList(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (flagged != null) {
+                            Text(
+                                "${flagged.reason} (${flagged.confidencePercent}%)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     if (item.isFavorite) {
                         Icon(Icons.Filled.Favorite, contentDescription = "Favorite", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))

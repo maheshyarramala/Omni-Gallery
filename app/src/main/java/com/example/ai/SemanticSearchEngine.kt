@@ -2,6 +2,8 @@ package com.example.ai
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import com.example.data.db.AiDetectedObjectEntity
+import com.example.data.db.AiEmbeddingEntity
 import com.example.data.db.AiOcrTextEntity
 import com.example.data.db.AiPhotoLabelEntity
 import com.example.data.model.MediaItemUi
@@ -15,9 +17,12 @@ data class SmartSearchMatch(
 )
 
 /**
- * Computes compact offline visual embeddings and evaluates natural-language
- * photo search queries across AI-detected labels, OCR text, manual tags,
- * filenames, and semantic synonym expansion.
+ * Evaluates offline natural-language photo queries across:
+ * 1. Real MobileCLIP vector similarity (when both ONNX image + text encoders are verified active)
+ * 2. Detected object bounding boxes (distinct from image labels)
+ * 3. Whole-image classification labels (respecting user dismissals)
+ * 4. Multilingual OCR text (English / Hindi / Telugu scripts)
+ * 5. Manual user tags & filename/album metadata
  */
 object SemanticSearchEngine {
     const val VISUAL_MODEL_ID = "omni_visual_semantic_v1"
@@ -53,10 +58,6 @@ object SemanticSearchEngine {
         "selfie" to setOf("selfie", "portrait", "face", "person", "smile", "people")
     )
 
-    /**
-     * Generates a 64-D L2-normalized visual descriptor over a 4×4 spatial grid
-     * (mean R, G, B + edge/contrast) for fast offline similarity search.
-     */
     fun computeVisualEmbedding(source: Bitmap): FloatArray {
         val scaled = if (source.width == 32 && source.height == 32) source
         else Bitmap.createScaledBitmap(source, 32, 32, true)
@@ -107,7 +108,7 @@ object SemanticSearchEngine {
     fun expandQueryTokens(rawQuery: String): Set<String> {
         val tokens = rawQuery.trim()
             .lowercase(Locale.ROOT)
-            .split(Regex("[^a-z0-9]+"))
+            .split(Regex("[^\\p{L}\\p{N}]+"))
             .filter { it.length >= 2 }
         val expanded = LinkedHashSet<String>()
         for (token in tokens) {
@@ -122,20 +123,21 @@ object SemanticSearchEngine {
         return expanded
     }
 
-    /**
-     * Ranks photos matching a natural-language query across AI labels, OCR text,
-     * manual tags, filenames, and optional visual embeddings.
-     */
     fun search(
         query: String,
         mediaItems: List<MediaItemUi>,
         labelsByMedia: Map<Long, List<AiPhotoLabelEntity>>,
-        ocrByMedia: Map<Long, AiOcrTextEntity>
+        ocrByMedia: Map<Long, AiOcrTextEntity>,
+        objectsByMedia: Map<Long, List<AiDetectedObjectEntity>> = emptyMap(),
+        queryVector: FloatArray? = null,
+        queryModelId: String? = null,
+        embeddingsByMedia: Map<Long, AiEmbeddingEntity> = emptyMap(),
+        minVectorSimilarity: Float = 0.21f
     ): List<SmartSearchMatch> {
         val raw = query.trim().lowercase(Locale.ROOT)
         if (raw.length < 2) return emptyList()
         val expanded = expandQueryTokens(raw)
-        if (expanded.isEmpty()) return emptyList()
+        if (expanded.isEmpty() && queryVector == null) return emptyList()
 
         val matches = ArrayList<SmartSearchMatch>()
         for (item in mediaItems) {
@@ -143,7 +145,31 @@ object SemanticSearchEngine {
             var score = 0f
             val reasons = LinkedHashSet<String>()
 
-            // 1. AI Image Labeling matches (real ML Kit labels + confidence)
+            // 1. Real MobileCLIP vector similarity (strictly matching model_id & dimension)
+            if (queryVector != null && !queryModelId.isNullOrBlank()) {
+                val emb = embeddingsByMedia[item.id]
+                if (emb != null && emb.modelId == queryModelId && emb.dimension == queryVector.size) {
+                    val vec = VectorMath.unpackFloatArray(emb.vectorBytes)
+                    val sim = VectorMath.cosineSimilarity(queryVector, vec)
+                    if (sim >= minVectorSimilarity) {
+                        score += sim * 2.2f
+                        reasons.add("Visual ${(sim * 100).toInt()}%")
+                    }
+                }
+            }
+
+            // 2. Detected Object bounding-box matches (distinct from classification labels)
+            val objects = objectsByMedia[item.id].orEmpty()
+            for (obj in objects) {
+                val norm = obj.normalizedLabel
+                val hit = expanded.any { token -> norm == token || (token.length >= 3 && norm.contains(token)) }
+                if (hit) {
+                    score += 1.05f * obj.confidence.coerceIn(0.4f, 1f) + 0.35f
+                    reasons.add("Obj: ${obj.label} ${(obj.confidence * 100).toInt()}%")
+                }
+            }
+
+            // 3. Whole-image Classification Label matches (excluding dismissed)
             val labels = labelsByMedia[item.id].orEmpty()
             for (lbl in labels) {
                 if (lbl.isDismissed) continue
@@ -151,43 +177,43 @@ object SemanticSearchEngine {
                 val exactHit = expanded.any { token -> norm == token }
                 val partialHit = !exactHit && expanded.any { token -> token.length >= 3 && norm.contains(token) }
                 if (exactHit) {
-                    score += 0.9f * lbl.confidence.coerceIn(0.45f, 1f) + 0.35f
-                    reasons.add("${lbl.label} ${(lbl.confidence * 100).toInt()}%")
+                    score += 0.9f * lbl.confidence.coerceIn(0.45f, 1f) + 0.3f
+                    reasons.add("Label: ${lbl.label} ${(lbl.confidence * 100).toInt()}%")
                 } else if (partialHit) {
-                    score += 0.5f * lbl.confidence.coerceIn(0.45f, 1f)
-                    reasons.add("${lbl.label} ${(lbl.confidence * 100).toInt()}%")
+                    score += 0.45f * lbl.confidence.coerceIn(0.45f, 1f)
+                    reasons.add("Label: ${lbl.label} ${(lbl.confidence * 100).toInt()}%")
                 }
             }
 
-            // 2. OCR text recognition matches
+            // 4. Multilingual OCR text recognition matches (supports Unicode Indic scripts too)
             val ocr = ocrByMedia[item.id]
             if (ocr != null && ocr.wordCount > 0) {
                 val text = ocr.normalizedText
                 if (text.contains(raw)) {
-                    score += 1.25f
+                    score += 1.3f
                     reasons.add("OCR text")
                 } else {
-                    val tokenHits = expanded.count { it.length >= 3 && text.contains(it) }
+                    val tokenHits = expanded.count { it.length >= 2 && text.contains(it) }
                     if (tokenHits > 0) {
-                        score += (tokenHits * 0.4f).coerceAtMost(1.0f)
+                        score += (tokenHits * 0.45f).coerceAtMost(1.05f)
                         reasons.add("OCR text")
                     }
                 }
             }
 
-            // 3. Manual user tags
+            // 5. Manual user tags
             for (tag in item.tags) {
                 val tn = tag.name.lowercase(Locale.ROOT)
                 if (tn.contains(raw) || expanded.any { it == tn }) {
-                    score += 1.1f
+                    score += 1.15f
                     reasons.add("#${tag.name}")
                 }
             }
 
-            // 4. Filename / album match
-            val nameLower = item.displayName.lowercase(Locale.ROOT)
-            val bucketLower = item.bucketName.lowercase(Locale.ROOT)
-            if (nameLower.contains(raw) || bucketLower.contains(raw)) {
+            // 6. Filename / album match
+            if (item.displayName.lowercase(Locale.ROOT).contains(raw) ||
+                item.bucketName.lowercase(Locale.ROOT).contains(raw)
+            ) {
                 score += 0.55f
                 reasons.add("Name")
             }
@@ -203,5 +229,33 @@ object SemanticSearchEngine {
             }
         }
         return matches.sortedByDescending { it.score }
+    }
+
+    /**
+     * Ranks photos visually similar to [targetMediaId] using stored embeddings
+     * from the exact same model family and dimension.
+     */
+    fun findVisuallySimilar(
+        targetMediaId: Long,
+        embeddings: List<AiEmbeddingEntity>,
+        excludedIds: Set<Long> = emptySet(),
+        minSimilarity: Float = 0.72f,
+        topK: Int = 20
+    ): List<Pair<Long, Float>> {
+        val target = embeddings.firstOrNull { it.mediaId == targetMediaId } ?: return emptyList()
+        val targetVec = VectorMath.unpackFloatArray(target.vectorBytes)
+        if (targetVec.isEmpty()) return emptyList()
+        return embeddings.asSequence()
+            .filter {
+                it.mediaId != targetMediaId &&
+                    it.mediaId !in excludedIds &&
+                    it.modelId == target.modelId &&
+                    it.dimension == target.dimension
+            }
+            .map { emb -> emb.mediaId to VectorMath.cosineSimilarity(targetVec, VectorMath.unpackFloatArray(emb.vectorBytes)) }
+            .filter { it.second >= minSimilarity }
+            .sortedByDescending { it.second }
+            .take(topK)
+            .toList()
     }
 }

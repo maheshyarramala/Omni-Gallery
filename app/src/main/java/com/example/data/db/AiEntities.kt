@@ -26,7 +26,11 @@ data class AiIndexStateEntity(
     @ColumnInfo(name = "faces_version") val facesVersion: Int = 0,
     @ColumnInfo(name = "cleaner_version") val cleanerVersion: Int = 0,
     @ColumnInfo(name = "last_error") val lastError: String? = null,
-    @ColumnInfo(name = "updated_at") val updatedAt: Long = System.currentTimeMillis()
+    @ColumnInfo(name = "updated_at") val updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(name = "objects_version", defaultValue = "0") val objectsVersion: Int = 0,
+    @ColumnInfo(name = "ocr_model_id", defaultValue = "''") val ocrModelId: String = "",
+    @ColumnInfo(name = "embedding_model_id", defaultValue = "''") val embeddingModelId: String = "",
+    @ColumnInfo(name = "faces_model_id", defaultValue = "''") val facesModelId: String = ""
 )
 
 @Entity(
@@ -42,9 +46,12 @@ data class AiOcrTextEntity(
     @ColumnInfo(name = "normalized_text") val normalizedText: String,
     @ColumnInfo(name = "language_hint") val languageHint: String = "en",
     @ColumnInfo(name = "word_count") val wordCount: Int = 0,
-    @ColumnInfo(name = "updated_at") val updatedAt: Long = System.currentTimeMillis()
+    @ColumnInfo(name = "updated_at") val updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(name = "detected_scripts", defaultValue = "'en'") val detectedScripts: String = "en",
+    @ColumnInfo(name = "model_id", defaultValue = "'mlkit_latin_v1'") val modelId: String = "mlkit_latin_v1"
 )
 
+/** Whole-image classification labels (distinct from object detection bounding boxes). */
 @Entity(
     tableName = "ai_photo_labels",
     primaryKeys = ["media_id", "normalized_label"],
@@ -61,6 +68,30 @@ data class AiPhotoLabelEntity(
     val confidence: Float,
     val source: String = "MLKIT",
     @ColumnInfo(name = "is_dismissed") val isDismissed: Boolean = false,
+    @ColumnInfo(name = "created_at") val createdAt: Long = System.currentTimeMillis()
+)
+
+/** On-device object detections with normalized bounding boxes [0..1]. */
+@Entity(
+    tableName = "ai_detected_objects",
+    indices = [
+        Index(value = ["media_id"]),
+        Index(value = ["normalized_label"]),
+        Index(value = ["source"])
+    ]
+)
+data class AiDetectedObjectEntity(
+    @PrimaryKey(autoGenerate = true) @ColumnInfo(name = "object_id") val objectId: Long = 0L,
+    @ColumnInfo(name = "media_id") val mediaId: Long,
+    val label: String,
+    @ColumnInfo(name = "normalized_label") val normalizedLabel: String,
+    val confidence: Float,
+    @ColumnInfo(name = "left_norm") val leftNorm: Float,
+    @ColumnInfo(name = "top_norm") val topNorm: Float,
+    @ColumnInfo(name = "right_norm") val rightNorm: Float,
+    @ColumnInfo(name = "bottom_norm") val bottomNorm: Float,
+    val source: String = "MLKIT_OBJ",
+    @ColumnInfo(name = "model_id") val modelId: String = "mlkit_object_detection_v1",
     @ColumnInfo(name = "created_at") val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -182,7 +213,17 @@ data class AiCleanerMetricsEntity(
     @ColumnInfo(name = "is_blurry") val isBlurry: Boolean = false,
     @ColumnInfo(name = "is_screenshot") val isScreenshot: Boolean = false,
     @ColumnInfo(name = "is_document") val isDocument: Boolean = false,
-    @ColumnInfo(name = "updated_at") val updatedAt: Long = System.currentTimeMillis()
+    @ColumnInfo(name = "updated_at") val updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(name = "quality_score", defaultValue = "0") val qualityScore: Float = 0f,
+    @ColumnInfo(name = "explanation", defaultValue = "''") val explanation: String = ""
+)
+
+@Entity(tableName = "ai_protected_folders")
+data class AiProtectedFolderEntity(
+    @PrimaryKey @ColumnInfo(name = "bucket_id") val bucketId: Long,
+    @ColumnInfo(name = "folder_name") val folderName: String,
+    @ColumnInfo(name = "exclude_from_indexing") val excludeFromIndexing: Boolean = false,
+    @ColumnInfo(name = "added_at") val addedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "ai_models")
@@ -195,11 +236,17 @@ data class AiModelEntity(
     @ColumnInfo(name = "actual_sha256") val actualSha256: String? = null,
     @ColumnInfo(name = "size_bytes") val sizeBytes: Long = 0L,
     val status: String = STATUS_NOT_INSTALLED,
-    @ColumnInfo(name = "updated_at") val updatedAt: Long = System.currentTimeMillis()
+    @ColumnInfo(name = "updated_at") val updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(name = "inference_validated", defaultValue = "0") val inferenceValidated: Boolean = false,
+    @ColumnInfo(name = "input_shape_info", defaultValue = "''") val inputShapeInfo: String = "",
+    @ColumnInfo(name = "output_shape_info", defaultValue = "''") val outputShapeInfo: String = "",
+    @ColumnInfo(name = "aux_file_name") val auxFileName: String? = null
 ) {
     companion object {
         const val STATUS_NOT_INSTALLED = "NOT_INSTALLED"
         const val STATUS_INSTALLED = "INSTALLED"
+        const val STATUS_VERIFIED_ACTIVE = "VERIFIED_ACTIVE"
+        const val STATUS_INCOMPATIBLE = "INCOMPATIBLE"
         const val STATUS_CORRUPTED = "CORRUPTED"
         const val STATUS_VERIFYING = "VERIFYING"
     }
@@ -215,6 +262,12 @@ data class PersonGroupWithStats(
 )
 
 data class AiLabelSummary(
+    @ColumnInfo(name = "normalized_label") val normalizedLabel: String,
+    val label: String,
+    @ColumnInfo(name = "item_count") val itemCount: Int
+)
+
+data class AiObjectSummary(
     @ColumnInfo(name = "normalized_label") val normalizedLabel: String,
     val label: String,
     @ColumnInfo(name = "item_count") val itemCount: Int

@@ -8,11 +8,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.db.AiDetectedObjectEntity
 import com.example.data.db.AiFaceEntity
 import com.example.data.db.AiModelEntity
 import com.example.data.db.AiOcrTextEntity
 import com.example.data.db.AiPersonGroupEntity
 import com.example.data.db.AiPhotoLabelEntity
+import com.example.data.db.AiProtectedFolderEntity
 import com.example.data.db.GalleryDatabase
 import com.example.security.VaultKeyProvider
 import kotlinx.coroutines.flow.first
@@ -29,6 +31,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.security.MessageDigest
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -78,9 +81,9 @@ class AiAndroidIntegrationTest {
     }
 
     @Test
-    fun `model manager verifies sha256, rejects mismatch, flags corruption and deletes`() = runBlocking {
+    fun `model manager verifies sha256, tracks validation state, rejects mismatch and deletes aux`() = runBlocking {
         val manager = AiModelManager(context, db.aiDao())
-        val spec = AiModelsCatalog.findById(AiModelsCatalog.PADDLE_OCR_V4)!!
+        val spec = AiModelsCatalog.findById(AiModelsCatalog.PADDLE_OCR_V4_TELUGU)!!
         val payload = "onnx-test-payload-bytes".toByteArray()
         val goodSha = MessageDigest.getInstance("SHA-256").digest(payload).joinToString("") { "%02x".format(it) }
 
@@ -91,28 +94,75 @@ class AiAndroidIntegrationTest {
         assertFalse(manager.isModelFilePresent(spec.modelId))
 
         val installed = manager.importModelStream(spec, ByteArrayInputStream(payload), expectedSha256 = goodSha)
+        // Freshly imported model MUST stay INSTALLED (unvalidated) until shape validation succeeds.
         assertEquals(AiModelEntity.STATUS_INSTALLED, installed.status)
+        assertFalse(installed.inferenceValidated)
         assertTrue(manager.verifyInstalledModel(spec.modelId))
 
-        // Simulate on-disk corruption
+        // Failed validation marks STATUS_INCOMPATIBLE
+        manager.updateValidationResult(
+            modelId = spec.modelId,
+            validated = false,
+            inputShapeInfo = "FLOAT [1, 3, 24, 24]",
+            outputShapeInfo = "FLOAT [1, 10]",
+            incompatible = true
+        )
+        assertEquals(AiModelEntity.STATUS_INCOMPATIBLE, db.aiDao().getModel(spec.modelId)?.status)
+        assertFalse(db.aiDao().getModel(spec.modelId)!!.inferenceValidated)
+
+        // Successful validation promotes to STATUS_VERIFIED_ACTIVE
+        manager.updateValidationResult(
+            modelId = spec.modelId,
+            validated = true,
+            inputShapeInfo = "FLOAT [1, 3, 48, -1]",
+            outputShapeInfo = "FLOAT [1, -1, 128]",
+            incompatible = false
+        )
+        assertEquals(AiModelEntity.STATUS_VERIFIED_ACTIVE, db.aiDao().getModel(spec.modelId)?.status)
+        assertTrue(db.aiDao().getModel(spec.modelId)!!.inferenceValidated)
+
+        // Simulate on-disk corruption -> must drop validation & flag corrupted
         manager.modelFileFor(spec.modelId).writeText("corrupted!")
         assertFalse(manager.verifyInstalledModel(spec.modelId))
-        assertEquals(AiModelEntity.STATUS_CORRUPTED, db.aiDao().getModel(spec.modelId)?.status)
+        val corrupted = db.aiDao().getModel(spec.modelId)!!
+        assertEquals(AiModelEntity.STATUS_CORRUPTED, corrupted.status)
+        assertFalse(corrupted.inferenceValidated)
 
+        // Write companion dict and verify deletion cleans both
+        manager.auxFileFor(spec.modelId).writeText("అ\nఆ\nఇ\n")
+        assertTrue(manager.isAuxFilePresent(spec.modelId))
         manager.deleteModel(spec.modelId)
         assertFalse(manager.isModelFilePresent(spec.modelId))
+        assertFalse(manager.isAuxFilePresent(spec.modelId))
         assertNull(db.aiDao().getModel(spec.modelId))
     }
 
     @Test
-    fun `background removal composites transparent, solid and blurred modes accurately`() {
+    fun `onnx inference engine rejects corrupt model file gracefully`() {
+        val engine = OnnxInferenceEngine(maxLoadedSessions = 1)
+        val corrupt = File(context.cacheDir, "corrupt_test.onnx").apply {
+            writeText("definitely-not-a-valid-onnx-protobuf")
+        }
+        try {
+            val res = engine.validateModel(AiModelsCatalog.EFFICIENTDET_ONNX, corrupt) { contract ->
+                OnnxModelRunners.validateByModelId(AiModelsCatalog.EFFICIENTDET_ONNX, contract)
+            }
+            assertFalse(res.isValid)
+            assertTrue(res.reason.isNotBlank())
+        } finally {
+            engine.close()
+            corrupt.delete()
+        }
+    }
+
+    @Test
+    fun `background removal composites modes and refines mask edges`() {
         val src = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
         for (y in 0 until 8) {
             for (x in 0 until 8) {
                 src.setPixel(x, y, Color.rgb(220, 40, 60))
             }
         }
-        // Left half background (0f), right half subject (1f)
         val mask = FloatArray(64) { i -> if (i % 8 < 4) 0f else 1f }
 
         val transparent = BackgroundRemovalProcessor.compositeSubjectMask(
@@ -133,6 +183,12 @@ class AiAndroidIntegrationTest {
         assertEquals(255, Color.alpha(blurred.getPixel(0, 0)))
         assertEquals(255, Color.alpha(blurred.getPixel(7, 7)))
 
+        // Morphological erode shrinks the foreground mask; dilate expands it.
+        val dilated = BackgroundRemovalProcessor.refineMask(mask, 8, 8, threshold = 0.5f, softness = 0f, erodeDilateRadius = 1)
+        val eroded = BackgroundRemovalProcessor.refineMask(mask, 8, 8, threshold = 0.5f, softness = 0f, erodeDilateRadius = -1)
+        assertTrue("Dilate should expand foreground boundary", dilated[0 * 8 + 3] > 0.5f)
+        assertTrue("Erode should shrink foreground boundary", eroded[0 * 8 + 4] < 0.5f)
+
         src.recycle()
         transparent.recycle()
         solidWhite.recycle()
@@ -140,12 +196,36 @@ class AiAndroidIntegrationTest {
     }
 
     @Test
-    fun `ai dao protects dismissed labels, searches OCR, merges, splits and clears people`() = runBlocking {
+    fun `ai dao handles detected objects, protected folders, dismissed labels, ocr, and people`() = runBlocking {
         val dao = db.aiDao()
 
-        // OCR search
-        dao.upsertOcrText(AiOcrTextEntity(10L, "Boarding Pass NYC", "boarding pass nyc", wordCount = 3))
+        // OCR search (including mixed script)
+        dao.upsertOcrText(
+            AiOcrTextEntity(10L, "Boarding Pass రశీదు", "boarding pass రశీదు", wordCount = 3, detectedScripts = "multi:en,te")
+        )
         assertEquals(listOf(10L), dao.searchMediaIdsByOcrText("boarding"))
+        assertEquals(listOf(10L), dao.searchMediaIdsByOcrText("రశీదు"))
+
+        // Detected objects CRUD & summaries
+        dao.replaceDetectedObjectsForMedia(
+            10L,
+            listOf(
+                AiDetectedObjectEntity(
+                    mediaId = 10L, label = "Car", normalizedLabel = "car", confidence = 0.88f,
+                    leftNorm = 0.1f, topNorm = 0.2f, rightNorm = 0.7f, bottomNorm = 0.8f,
+                    source = "mlkit_object_detection", modelId = "mlkit_obj_v1"
+                )
+            )
+        )
+        assertEquals(1, dao.getDetectedObjectsForMedia(10L).size)
+        assertEquals("car", dao.observeObjectSummaries().first().first().normalizedLabel)
+
+        // Protected folders CRUD
+        dao.upsertProtectedFolder(AiProtectedFolderEntity(99L, "Work Scans", excludeFromIndexing = true))
+        assertEquals(1, dao.getProtectedFolders().size)
+        assertTrue(dao.getProtectedFolders().first().excludeFromIndexing)
+        dao.removeProtectedFolder(99L)
+        assertTrue(dao.getProtectedFolders().isEmpty())
 
         // Dismissed label must not be overwritten by insertLabelsIgnore
         dao.insertLabelsIgnore(listOf(AiPhotoLabelEntity(10L, "dog", "Dog", 0.9f)))
@@ -185,8 +265,8 @@ class AiAndroidIntegrationTest {
     }
 
     @Test
-    fun `migration 2 to 3 creates all AI tables and preserves existing v2 hidden media`() {
-        val dbName = "migration_2_3_test.db"
+    fun `migration 2 to 3 to 4 preserves existing rows and creates v4 AI schema`() {
+        val dbName = "migration_2_3_4_test.db"
         context.deleteDatabase(dbName)
         val helper: SupportSQLiteOpenHelper = FrameworkSQLiteOpenHelperFactory().create(
             SupportSQLiteOpenHelper.Configuration.builder(context)
@@ -206,6 +286,9 @@ class AiAndroidIntegrationTest {
         )
         val sqlite = helper.writableDatabase
         GalleryDatabase.MIGRATION_2_3.migrate(sqlite)
+        // Seed a v3 OCR row to confirm MIGRATION_3_4 preserves it.
+        sqlite.execSQL("INSERT INTO `ai_ocr_text` (`media_id`, `recognized_text`, `normalized_text`, `language_hint`, `word_count`, `updated_at`) VALUES (7, 'Hello', 'hello', 'en', 1, 999)")
+        GalleryDatabase.MIGRATION_3_4.migrate(sqlite)
 
         val hiddenCursor = sqlite.query("SELECT media_id, encrypted_path FROM hidden_media WHERE media_id = 42")
         assertTrue(hiddenCursor.moveToFirst())
@@ -213,10 +296,15 @@ class AiAndroidIntegrationTest {
         assertEquals("/vault/42.enc", hiddenCursor.getString(1))
         hiddenCursor.close()
 
+        val ocrCursor = sqlite.query("SELECT media_id, recognized_text, detected_scripts, model_id FROM ai_ocr_text WHERE media_id = 7")
+        assertTrue(ocrCursor.moveToFirst())
+        assertEquals("Hello", ocrCursor.getString(1))
+        ocrCursor.close()
+
         val tables = listOf(
-            "ai_index_state", "ai_ocr_text", "ai_photo_labels",
+            "ai_index_state", "ai_ocr_text", "ai_photo_labels", "ai_detected_objects",
             "ai_embeddings", "ai_person_groups", "ai_faces",
-            "ai_cleaner_metrics", "ai_models"
+            "ai_cleaner_metrics", "ai_models", "ai_protected_folders"
         )
         for (table in tables) {
             val c = sqlite.query("SELECT COUNT(*) FROM `$table`")

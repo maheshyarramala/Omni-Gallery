@@ -41,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +65,7 @@ import com.example.ui.GalleryViewModel
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.MediaGridItem
 import com.example.ui.theme.parseHexColor
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,16 +82,35 @@ fun SearchScreen(
     val tags by viewModel.sortedTags.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val aiSettings by aiViewModel.aiSettings.collectAsStateWithLifecycle()
+    val activeBackends by aiViewModel.activeBackends.collectAsStateWithLifecycle()
+    val clipReady by aiViewModel.clipReady.collectAsStateWithLifecycle()
     val aiLabelsByMedia by aiViewModel.activeLabelsByMedia.collectAsStateWithLifecycle()
+    val aiObjectsByMedia by aiViewModel.detectedObjectsByMedia.collectAsStateWithLifecycle()
+    val aiEmbeddingsByMedia by aiViewModel.embeddingsByMedia.collectAsStateWithLifecycle()
     val aiOcrByMedia by aiViewModel.ocrByMedia.collectAsStateWithLifecycle()
+    val objectSummaries by aiViewModel.objectSummaries.collectAsStateWithLifecycle()
 
     var smartAiMode by remember { mutableStateOf(true) }
+    var queryVectorPair by remember { mutableStateOf<Pair<String, FloatArray>?>(null) }
+
+    LaunchedEffect(searchFilter.searchQuery, clipReady, smartAiMode, aiSettings.smartSearchEnabled) {
+        val q = searchFilter.searchQuery.trim()
+        if (!smartAiMode || !aiSettings.smartSearchEnabled || !clipReady || q.length < 2) {
+            queryVectorPair = null
+            return@LaunchedEffect
+        }
+        delay(220)
+        queryVectorPair = aiViewModel.computeTextQueryEmbedding(q)
+    }
 
     val smartMatches = remember(
         searchFilter.searchQuery,
         allMedia,
         aiLabelsByMedia,
+        aiObjectsByMedia,
         aiOcrByMedia,
+        aiEmbeddingsByMedia,
+        queryVectorPair,
         aiSettings.smartSearchEnabled,
         smartAiMode
     ) {
@@ -100,7 +121,11 @@ fun SearchScreen(
                 query = searchFilter.searchQuery,
                 mediaItems = allMedia,
                 labelsByMedia = aiLabelsByMedia,
-                ocrByMedia = aiOcrByMedia
+                ocrByMedia = aiOcrByMedia,
+                objectsByMedia = aiObjectsByMedia,
+                queryVector = queryVectorPair?.second,
+                queryModelId = queryVectorPair?.first,
+                embeddingsByMedia = aiEmbeddingsByMedia
             )
         }
     }
@@ -207,7 +232,18 @@ fun SearchScreen(
                 }
             }
 
-            // Suggested Smart AI queries (OCR, semantic labels, natural language)
+            // Honest active search mode subtitle
+            if (aiSettings.smartSearchEnabled && smartAiMode) {
+                Text(
+                    text = "Offline mode: ${activeBackends.smartSearchBackend}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // Suggested Smart AI queries + detected object chips
             if (aiSettings.smartSearchEnabled && smartAiMode && searchFilter.searchQuery.isBlank()) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -215,6 +251,15 @@ fun SearchScreen(
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
                 ) {
+                    objectSummaries.take(6).forEach { obj ->
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                viewModel.updateSearchFilter { it.copy(searchQuery = obj.label) }
+                            },
+                            label = { Text("Obj: ${obj.label} (${obj.itemCount})") }
+                        )
+                    }
                     SemanticSearchEngine.SUGGESTED_QUERIES.forEach { suggestion ->
                         FilterChip(
                             selected = false,
@@ -289,7 +334,7 @@ fun SearchScreen(
             EmptyStateView(
                 icon = Icons.Outlined.SearchOff,
                 title = "No matching photos or videos",
-                subtitle = "Try typing a tag like \"Family\" or \"Receipts\", switching AND/OR, or clearing active filters."
+                subtitle = "Try typing a tag, detected object, OCR text (EN/HI/TE), or clearing active filters."
             )
         } else {
             LazyVerticalGrid(

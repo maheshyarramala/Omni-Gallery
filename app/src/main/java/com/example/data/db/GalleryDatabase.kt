@@ -20,13 +20,15 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AiIndexStateEntity::class,
         AiOcrTextEntity::class,
         AiPhotoLabelEntity::class,
+        AiDetectedObjectEntity::class,
         AiEmbeddingEntity::class,
         AiPersonGroupEntity::class,
         AiFaceEntity::class,
         AiCleanerMetricsEntity::class,
+        AiProtectedFolderEntity::class,
         AiModelEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -196,6 +198,59 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_detected_objects` (
+                        `object_id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `media_id` INTEGER NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `normalized_label` TEXT NOT NULL,
+                        `confidence` REAL NOT NULL,
+                        `left_norm` REAL NOT NULL,
+                        `top_norm` REAL NOT NULL,
+                        `right_norm` REAL NOT NULL,
+                        `bottom_norm` REAL NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `model_id` TEXT NOT NULL,
+                        `created_at` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_detected_objects_media_id` ON `ai_detected_objects` (`media_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_detected_objects_normalized_label` ON `ai_detected_objects` (`normalized_label`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_detected_objects_source` ON `ai_detected_objects` (`source`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_protected_folders` (
+                        `bucket_id` INTEGER PRIMARY KEY NOT NULL,
+                        `folder_name` TEXT NOT NULL,
+                        `exclude_from_indexing` INTEGER NOT NULL,
+                        `added_at` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL("ALTER TABLE `ai_index_state` ADD COLUMN `objects_version` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `ai_index_state` ADD COLUMN `ocr_model_id` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `ai_index_state` ADD COLUMN `embedding_model_id` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `ai_index_state` ADD COLUMN `faces_model_id` TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE `ai_ocr_text` ADD COLUMN `detected_scripts` TEXT NOT NULL DEFAULT 'en'")
+                db.execSQL("ALTER TABLE `ai_ocr_text` ADD COLUMN `model_id` TEXT NOT NULL DEFAULT 'mlkit_latin_v1'")
+
+                db.execSQL("ALTER TABLE `ai_cleaner_metrics` ADD COLUMN `quality_score` REAL NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `ai_cleaner_metrics` ADD COLUMN `explanation` TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE `ai_models` ADD COLUMN `inference_validated` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `ai_models` ADD COLUMN `input_shape_info` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `ai_models` ADD COLUMN `output_shape_info` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `ai_models` ADD COLUMN `aux_file_name` TEXT")
+            }
+        }
+
         @Volatile
         private var INSTANCE: GalleryDatabase? = null
 
@@ -206,7 +261,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                     GalleryDatabase::class.java,
                     DB_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     // Never erase user tags, albums, favorites, AI indexes, or vault metadata on a schema change.
                     .build()
                     .also { INSTANCE = it }

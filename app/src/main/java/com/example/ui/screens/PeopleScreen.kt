@@ -75,6 +75,7 @@ fun PeopleScreen(
     BackHandler { onBack() }
 
     val aiSettings by aiViewModel.aiSettings.collectAsStateWithLifecycle()
+    val activeBackends by aiViewModel.activeBackends.collectAsStateWithLifecycle()
     val groups by aiViewModel.personGroups.collectAsStateWithLifecycle()
     val allMedia by galleryViewModel.allEnrichedMedia.collectAsStateWithLifecycle()
     val mediaById = remember(allMedia) { allMedia.associateBy { it.id } }
@@ -106,6 +107,23 @@ fun PeopleScreen(
                 }
             }
         )
+
+        if (aiSettings.faceRecognitionOptIn) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "Engine: ${activeBackends.faceBackend}\nNote: Automatic grouping can make mistakes due to lighting, angles, age changes, or similar faces. Use merge/split to correct.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
 
         if (!aiSettings.faceRecognitionOptIn) {
             Box(

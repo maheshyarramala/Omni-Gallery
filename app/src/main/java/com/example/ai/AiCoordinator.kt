@@ -1,5 +1,6 @@
 package com.example.ai
 
+import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
 import androidx.work.Constraints
@@ -9,13 +10,16 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.example.data.db.AiCleanerMetricsEntity
 import com.example.data.db.AiDao
+import com.example.data.db.AiDetectedObjectEntity
 import com.example.data.db.AiEmbeddingEntity
 import com.example.data.db.AiFaceEntity
 import com.example.data.db.AiIndexStateEntity
+import com.example.data.db.AiModelEntity
 import com.example.data.db.AiOcrTextEntity
 import com.example.data.db.AiPersonGroupEntity
 import com.example.data.db.AiPhotoLabelEntity
 import com.example.data.media.ImageEditorProcessor
+import com.example.data.model.MediaItemUi
 import com.example.data.prefs.AiSettings
 import com.example.data.prefs.AiSettingsDataStore
 import com.example.data.repository.GalleryRepository
@@ -39,11 +43,21 @@ data class AiWorkStatus(
     val lastError: String? = null
 )
 
+data class AiActiveBackends(
+    val smartSearchBackend: String = "Keywords + OCR + Labels",
+    val ocrBackend: String = "ML Kit Latin + Devanagari (Telugu via ONNX)",
+    val objectDetectionBackend: String = "ML Kit Object Detection (5 categories)",
+    val faceBackend: String = "Landmark Descriptor (opt-in)",
+    val segmentationBackend: String = "ML Kit Selfie (People)"
+)
+
 /**
- * Coordinates offline background AI indexing via WorkManager with pause/resume/cancel,
- * battery- and storage-aware constraints, bounded batches, orphan cleanup, and
- * strict privacy protections (never touches Private Vault, opt-in only for faces,
- * respects dismissed AI labels, never overwrites manual tags).
+ * Coordinates 100% offline AI indexing via WorkManager with:
+ * - Strict exclusion of Private Vault, hidden/excluded albums, and protected folders
+ * - Connected ONNX Runtime inference when validated models exist (real shape checks)
+ * - Honest fallback to bundled ML Kit / CV engines when optional ONNX models aren't installed
+ * - Low-RAM device protection & single-session LRU eviction
+ * - Version & model-ID aware skipping so unchanged media is never re-indexed
  */
 class AiCoordinator(
     private val context: Context,
@@ -59,6 +73,111 @@ class AiCoordinator(
     val workStatus: StateFlow<AiWorkStatus> = _workStatus.asStateFlow()
 
     val analyzers: OfflineVisionAnalyzers by lazy { OfflineVisionAnalyzers() }
+
+    private fun isLowMemoryEnvironment(): Boolean {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+        if (am.isLowRamDevice) return true
+        val memInfo = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(memInfo)
+        return memInfo.lowMemory
+    }
+
+    private fun analysisMaxDim(): Int = if (isLowMemoryEnvironment()) LOW_RAM_ANALYSIS_MAX_DIM else ANALYSIS_MAX_DIM
+
+    suspend fun getActiveBackends(): AiActiveBackends {
+        val clipVis = isOnnxReady(AiModelsCatalog.MOBILECLIP_S0)
+        val clipTxt = isOnnxReady(AiModelsCatalog.MOBILECLIP_S0_TEXT) && modelManager.isAuxFilePresent(AiModelsCatalog.MOBILECLIP_S0_TEXT)
+        val teOcr = isOnnxReady(AiModelsCatalog.PADDLE_OCR_V4_TELUGU) && modelManager.isAuxFilePresent(AiModelsCatalog.PADDLE_OCR_V4_TELUGU)
+        val enOcr = isOnnxReady(AiModelsCatalog.PADDLE_OCR_V4) && modelManager.isAuxFilePresent(AiModelsCatalog.PADDLE_OCR_V4)
+        val det = isOnnxReady(AiModelsCatalog.EFFICIENTDET_ONNX)
+        val face = isOnnxReady(AiModelsCatalog.MOBILEFACENET_ONNX)
+        val seg = isOnnxReady(AiModelsCatalog.U2NETP_ONNX)
+
+        return AiActiveBackends(
+            smartSearchBackend = when {
+                clipVis && clipTxt -> "ONNX MobileCLIP-S0 (Vision + Text Vectors)"
+                clipVis -> "ONNX Vision Vectors + OCR/Objects/Labels (add Text Encoder for NLP)"
+                else -> "Keywords + Synonyms + OCR + Objects + Labels"
+            },
+            ocrBackend = buildString {
+                append("ML Kit EN + HI")
+                if (teOcr) append(" + ONNX Telugu")
+                if (enOcr) append(" + ONNX PP-OCR")
+            },
+            objectDetectionBackend = if (det) "ONNX EfficientDet (COCO-80 Boxes)" else "ML Kit Object Detection (5 categories)",
+            faceBackend = if (face) "ONNX MobileFaceNet (AES-256 Encrypted)" else "Pose/Appearance Descriptor (AES-256 Encrypted)",
+            segmentationBackend = if (seg) "ML Kit People + ONNX U²-NetP Objects" else "ML Kit People (add U²-NetP ONNX for objects)"
+        )
+    }
+
+    private suspend fun isOnnxReady(modelId: String): Boolean {
+        val record = aiDao.getModel(modelId) ?: return false
+        return record.status == AiModelEntity.STATUS_VERIFIED_ACTIVE &&
+            record.inferenceValidated &&
+            modelManager.isModelFilePresent(modelId)
+    }
+
+    suspend fun validateInstalledModel(modelId: String): OnnxValidationResult = withContext(Dispatchers.IO) {
+        if (!modelManager.isModelFilePresent(modelId)) {
+            return@withContext OnnxValidationResult(false, null, "Model file not installed")
+        }
+        val file = modelManager.modelFileFor(modelId)
+        val result = onnxEngine.validateModel(modelId, file) { contract ->
+            OnnxModelRunners.validateByModelId(modelId, contract)
+        }
+        modelManager.updateValidationResult(
+            modelId = modelId,
+            validated = result.isValid,
+            inputShapeInfo = result.contract?.inputSummary.orEmpty(),
+            outputShapeInfo = result.contract?.outputSummary.orEmpty(),
+            incompatible = !result.isValid
+        )
+        // Release session right after inspection to keep memory usage low.
+        onnxEngine.unloadSession(modelId)
+        result
+    }
+
+    suspend fun computeTextQueryEmbedding(query: String): Pair<String, FloatArray>? = withContext(Dispatchers.IO) {
+        if (!isOnnxReady(AiModelsCatalog.MOBILECLIP_S0_TEXT) ||
+            !modelManager.isAuxFilePresent(AiModelsCatalog.MOBILECLIP_S0_TEXT)
+        ) {
+            return@withContext null
+        }
+        val res = OnnxModelRunners.runMobileClipText(
+            engine = onnxEngine,
+            modelFile = modelManager.modelFileFor(AiModelsCatalog.MOBILECLIP_S0_TEXT),
+            vocabFile = modelManager.auxFileFor(AiModelsCatalog.MOBILECLIP_S0_TEXT),
+            query = query
+        )
+        res.getOrNull()?.let { vec -> AiModelsCatalog.MOBILECLIP_S0 to vec }
+    }
+
+    suspend fun isU2NetReady(): Boolean = withContext(Dispatchers.IO) {
+        isOnnxReady(AiModelsCatalog.U2NETP_ONNX)
+    }
+
+    suspend fun isMobileClipReady(): Boolean = withContext(Dispatchers.IO) {
+        isOnnxReady(AiModelsCatalog.MOBILECLIP_S0) &&
+            isOnnxReady(AiModelsCatalog.MOBILECLIP_S0_TEXT) &&
+            modelManager.isAuxFilePresent(AiModelsCatalog.MOBILECLIP_S0_TEXT)
+    }
+
+    suspend fun segmentGeneralObject(bitmap: android.graphics.Bitmap): Result<FloatArray> = withContext(Dispatchers.IO) {
+        if (!isOnnxReady(AiModelsCatalog.U2NETP_ONNX)) {
+            return@withContext Result.failure(
+                IllegalStateException("U²-NetP ONNX model is not installed or validated. Import & validate it in AI Studio.")
+            )
+        }
+        try {
+            OnnxModelRunners.runU2NetSegmentation(
+                engine = onnxEngine,
+                modelFile = modelManager.modelFileFor(AiModelsCatalog.U2NETP_ONNX),
+                bitmap = bitmap
+            )
+        } finally {
+            onnxEngine.unloadSession(AiModelsCatalog.U2NETP_ONNX)
+        }
+    }
 
     suspend fun enqueueIndexing(forceAll: Boolean = false) {
         val settings = aiSettingsDataStore.settingsFlow.first()
@@ -102,14 +221,11 @@ class AiCoordinator(
     suspend fun cancelIndexing() {
         aiSettingsDataStore.setPaused(false)
         WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+        onnxEngine.close()
         _workStatus.value = AiWorkStatus(currentTask = "Cancelled")
         aiSettingsDataStore.setLastScanInfo(System.currentTimeMillis(), "Cancelled")
     }
 
-    /**
-     * Executes an incremental bounded pass over public (non-vault, non-recycled) media.
-     * Returns number of items processed in this pass.
-     */
     suspend fun runIndexingPass(
         forceAll: Boolean = false,
         maxBatchSize: Int = DEFAULT_BATCH_SIZE,
@@ -127,27 +243,54 @@ class AiCoordinator(
                 return@withContext 0
             }
 
-            // Never touch Private Vault items; repository.allEnrichedMedia already excludes Recycle Bin.
-            val publicMedia = repository.allEnrichedMedia.first().filterNot { it.isPrivate }
-            val liveIds = publicMedia.mapTo(HashSet()) { it.id }
+            // Exclude Private Vault, Recycle Bin, hidden/excluded albums, and user-excluded protected folders.
+            val albums = repository.allAlbums.first()
+            val excludedAlbumIds = albums.filter { it.isExcluded || it.isHidden }.mapTo(HashSet()) { it.bucketId }
+            val protectedExcludedIds = aiDao.getProtectedFolders()
+                .filter { it.excludeFromIndexing }
+                .mapTo(HashSet()) { it.bucketId }
 
-            // Clean orphaned AI records for deleted/recycled media.
+            val eligibleMedia = repository.allEnrichedMedia.first().filterNot { item ->
+                item.isPrivate || item.bucketId in excludedAlbumIds || item.bucketId in protectedExcludedIds
+            }
+            val liveIds = eligibleMedia.mapTo(HashSet()) { it.id }
+
+            // Clean orphaned AI records for deleted/vaulted/excluded media.
             val indexedIds = aiDao.getAllIndexStateMediaIds()
             val orphanIds = indexedIds.filterNot { it in liveIds }
             if (orphanIds.isNotEmpty()) {
                 aiDao.deleteAllAiDataForMedia(orphanIds)
             }
 
-            val existingStates = if (publicMedia.isEmpty()) {
+            val existingStates = if (eligibleMedia.isEmpty()) {
                 emptyMap()
             } else {
-                publicMedia.map { it.id }
+                eligibleMedia.map { it.id }
                     .chunked(400)
                     .flatMap { chunk -> aiDao.getIndexStates(chunk) }
                     .associateBy { it.mediaId }
             }
 
-            val candidates = publicMedia.filter { item ->
+            val activeEmbedModelId = if (isOnnxReady(AiModelsCatalog.MOBILECLIP_S0)) {
+                AiModelsCatalog.MOBILECLIP_S0
+            } else SemanticSearchEngine.VISUAL_MODEL_ID
+
+            val activeFaceModelId = if (isOnnxReady(AiModelsCatalog.MOBILEFACENET_ONNX)) {
+                AiModelsCatalog.MOBILEFACENET_ONNX
+            } else FaceDescriptorExtractor.LANDMARK_MODEL_ID
+
+            val activeDetOnnx = isOnnxReady(AiModelsCatalog.EFFICIENTDET_ONNX)
+            val activeTeOcrOnnx = isOnnxReady(AiModelsCatalog.PADDLE_OCR_V4_TELUGU) &&
+                modelManager.isAuxFilePresent(AiModelsCatalog.PADDLE_OCR_V4_TELUGU)
+            val activeEnOcrOnnx = isOnnxReady(AiModelsCatalog.PADDLE_OCR_V4) &&
+                modelManager.isAuxFilePresent(AiModelsCatalog.PADDLE_OCR_V4)
+            val activeOcrModelKey = buildString {
+                append("mlkit_en_hi")
+                if (activeTeOcrOnnx) append("_te_onnx")
+                if (activeEnOcrOnnx) append("_en_onnx")
+            }
+
+            val candidates = eligibleMedia.filter { item ->
                 val state = existingStates[item.id]
                 val metaChanged = state == null ||
                     state.dateModified != item.entity.dateModified ||
@@ -157,33 +300,34 @@ class AiCoordinator(
                 } else if (item.isVideo) {
                     settings.cleanerEnabled && state.cleanerVersion < CLEANER_VERSION
                 } else {
-                    (settings.ocrEnabled && state.ocrVersion < OCR_VERSION) ||
+                    (settings.ocrEnabled && (state.ocrVersion < OCR_VERSION || state.ocrModelId != activeOcrModelKey)) ||
                         (settings.objectDetectionEnabled && state.labelsVersion < LABELS_VERSION) ||
-                        (settings.smartSearchEnabled && state.embeddingVersion < EMBEDDING_VERSION) ||
-                        (settings.faceRecognitionOptIn && state.facesVersion < FACES_VERSION) ||
+                        (settings.objectDetectionEnabled && state.objectsVersion < OBJECTS_VERSION) ||
+                        (settings.smartSearchEnabled && (state.embeddingVersion < EMBEDDING_VERSION || state.embeddingModelId != activeEmbedModelId)) ||
+                        (settings.faceRecognitionOptIn && (state.facesVersion < FACES_VERSION || state.facesModelId != activeFaceModelId)) ||
                         (settings.cleanerEnabled && state.cleanerVersion < CLEANER_VERSION)
                 }
             }
 
             if (candidates.isEmpty()) {
-                val msg = "Up to date (${publicMedia.size} items checked)"
+                val msg = "Up to date (${eligibleMedia.size} items checked)"
                 _workStatus.value = AiWorkStatus(
                     isRunning = false,
-                    processed = publicMedia.size,
-                    total = publicMedia.size,
+                    processed = eligibleMedia.size,
+                    total = eligibleMedia.size,
                     currentTask = msg
                 )
                 aiSettingsDataStore.setLastScanInfo(System.currentTimeMillis(), msg)
                 return@withContext 0
             }
 
-            val toProcess = candidates.take(maxBatchSize)
+            val effectiveBatch = if (isLowMemoryEnvironment()) minOf(maxBatchSize, 12) else maxBatchSize
+            val toProcess = candidates.take(effectiveBatch)
             val totalRemaining = candidates.size
             var processedCount = 0
 
-            // Cache existing person centroids in memory when face opt-in is enabled.
             val personCentroids = if (settings.faceRecognitionOptIn) {
-                loadPersonCentroids()
+                loadPersonCentroids(activeFaceModelId)
             } else {
                 mutableMapOf()
             }
@@ -193,7 +337,7 @@ class AiCoordinator(
                 isPaused = false,
                 processed = 0,
                 total = totalRemaining,
-                currentTask = "Analyzing media…"
+                currentTask = "Analyzing media offline…"
             )
 
             for (item in toProcess) {
@@ -221,10 +365,19 @@ class AiCoordinator(
                     priorState = existingStates[item.id],
                     settings = liveSettings,
                     forceAll = forceAll,
+                    activeEmbedModelId = activeEmbedModelId,
+                    activeFaceModelId = activeFaceModelId,
+                    activeDetOnnx = activeDetOnnx,
+                    activeTeOcrOnnx = activeTeOcrOnnx,
+                    activeEnOcrOnnx = activeEnOcrOnnx,
+                    activeOcrModelKey = activeOcrModelKey,
                     personCentroids = personCentroids
                 )
                 processedCount++
             }
+
+            // Free any ONNX runtime session memory once batch completes.
+            onnxEngine.close()
 
             val stillRemaining = (totalRemaining - processedCount).coerceAtLeast(0)
             val statusMsg = if (stillRemaining > 0) {
@@ -259,10 +412,16 @@ class AiCoordinator(
     }
 
     private suspend fun processSingleMedia(
-        item: com.example.data.model.MediaItemUi,
+        item: MediaItemUi,
         priorState: AiIndexStateEntity?,
         settings: AiSettings,
         forceAll: Boolean,
+        activeEmbedModelId: String,
+        activeFaceModelId: String,
+        activeDetOnnx: Boolean,
+        activeTeOcrOnnx: Boolean,
+        activeEnOcrOnnx: Boolean,
+        activeOcrModelKey: String,
         personCentroids: MutableMap<Long, FloatArray>
     ) {
         val metaChanged = priorState == null ||
@@ -270,15 +429,18 @@ class AiCoordinator(
             priorState.sizeBytes != item.sizeBytes
 
         var ocrVersion = if (metaChanged || forceAll) 0 else priorState.ocrVersion
+        var ocrModelId = if (metaChanged || forceAll) "" else priorState.ocrModelId
         var labelsVersion = if (metaChanged || forceAll) 0 else priorState.labelsVersion
+        var objectsVersion = if (metaChanged || forceAll) 0 else priorState.objectsVersion
         var embeddingVersion = if (metaChanged || forceAll) 0 else priorState.embeddingVersion
+        var embeddingModelId = if (metaChanged || forceAll) "" else priorState.embeddingModelId
         var facesVersion = if (metaChanged || forceAll) 0 else priorState.facesVersion
+        var facesModelId = if (metaChanged || forceAll) "" else priorState.facesModelId
         var cleanerVersion = if (metaChanged || forceAll) 0 else priorState.cleanerVersion
         var lastError: String? = null
 
         val uri = Uri.parse(item.contentUri)
 
-        // Videos: skip heavy image vision passes; compute lightweight duplicate hash only up to 100 MB.
         if (item.isVideo) {
             if (settings.cleanerEnabled && cleanerVersion < CLEANER_VERSION) {
                 val sha = if (item.sizeBytes in 1..MAX_HASH_FILE_BYTES) {
@@ -288,15 +450,15 @@ class AiCoordinator(
                         }
                     }.getOrNull()
                 } else null
+                val explanation = if (item.sizeBytes >= GalleryCleanerAnalyzer.LARGE_FILE_BYTES_THRESHOLD) {
+                    "Large video (${item.sizeBytes / (1024 * 1024)} MB)"
+                } else "Video hashed for duplicate check"
                 aiDao.upsertCleanerMetrics(
                     AiCleanerMetricsEntity(
                         mediaId = item.id,
                         sha256Hash = sha,
-                        dhash64 = null,
-                        sharpnessScore = 0f,
-                        isBlurry = false,
-                        isScreenshot = false,
-                        isDocument = false
+                        qualityScore = 100f,
+                        explanation = explanation
                     )
                 )
                 cleanerVersion = CLEANER_VERSION
@@ -308,24 +470,29 @@ class AiCoordinator(
                     sizeBytes = item.sizeBytes,
                     ocrVersion = ocrVersion,
                     labelsVersion = labelsVersion,
+                    objectsVersion = objectsVersion,
                     embeddingVersion = embeddingVersion,
                     facesVersion = facesVersion,
-                    cleanerVersion = cleanerVersion
+                    cleanerVersion = cleanerVersion,
+                    ocrModelId = ocrModelId,
+                    embeddingModelId = embeddingModelId,
+                    facesModelId = facesModelId
                 )
             )
             return
         }
 
-        val needOcr = settings.ocrEnabled && ocrVersion < OCR_VERSION
+        val needOcr = settings.ocrEnabled && (ocrVersion < OCR_VERSION || ocrModelId != activeOcrModelKey)
         val needLabels = settings.objectDetectionEnabled && labelsVersion < LABELS_VERSION
-        val needEmbed = settings.smartSearchEnabled && embeddingVersion < EMBEDDING_VERSION
-        val needFaces = settings.faceRecognitionOptIn && facesVersion < FACES_VERSION
+        val needObjects = settings.objectDetectionEnabled && objectsVersion < OBJECTS_VERSION
+        val needEmbed = settings.smartSearchEnabled && (embeddingVersion < EMBEDDING_VERSION || embeddingModelId != activeEmbedModelId)
+        val needFaces = settings.faceRecognitionOptIn && (facesVersion < FACES_VERSION || facesModelId != activeFaceModelId)
         val needCleaner = settings.cleanerEnabled && cleanerVersion < CLEANER_VERSION
 
-        if (!needOcr && !needLabels && !needEmbed && !needFaces && !needCleaner) return
+        if (!needOcr && !needLabels && !needObjects && !needEmbed && !needFaces && !needCleaner) return
 
         val bitmap = runCatching {
-            ImageEditorProcessor.loadSampledBitmap(context, uri, maxDim = ANALYSIS_MAX_DIM)
+            ImageEditorProcessor.loadSampledBitmap(context, uri, maxDim = analysisMaxDim())
         }.getOrNull()
 
         if (bitmap == null) {
@@ -336,9 +503,13 @@ class AiCoordinator(
                     sizeBytes = item.sizeBytes,
                     ocrVersion = ocrVersion,
                     labelsVersion = labelsVersion,
+                    objectsVersion = objectsVersion,
                     embeddingVersion = embeddingVersion,
                     facesVersion = facesVersion,
                     cleanerVersion = cleanerVersion,
+                    ocrModelId = ocrModelId,
+                    embeddingModelId = embeddingModelId,
+                    facesModelId = facesModelId,
                     lastError = "Unable to decode bitmap"
                 )
             )
@@ -349,28 +520,54 @@ class AiCoordinator(
             var detectedWordCount = 0
             val detectedLabelSet = HashSet<String>()
 
-            // 1. OCR Text Recognition
+            // 1. Multilingual OCR (ML Kit Latin + Devanagari + optional verified Telugu/EN ONNX)
             if (needOcr) {
                 runCatching {
-                    val rawText = analyzers.recognizeText(bitmap)
-                    val normalized = rawText.lowercase(Locale.ROOT).replace(Regex("\\s+"), " ").trim()
+                    val extras = mutableListOf<String>()
+                    if (activeTeOcrOnnx) {
+                        OnnxModelRunners.runPaddleOcrRec(
+                            engine = onnxEngine,
+                            modelId = AiModelsCatalog.PADDLE_OCR_V4_TELUGU,
+                            modelFile = modelManager.modelFileFor(AiModelsCatalog.PADDLE_OCR_V4_TELUGU),
+                            dictFile = modelManager.auxFileFor(AiModelsCatalog.PADDLE_OCR_V4_TELUGU),
+                            bitmap = bitmap
+                        ).getOrNull()?.takeIf { it.isNotBlank() }?.let { extras.add(it) }
+                    }
+                    if (activeEnOcrOnnx) {
+                        OnnxModelRunners.runPaddleOcrRec(
+                            engine = onnxEngine,
+                            modelId = AiModelsCatalog.PADDLE_OCR_V4,
+                            modelFile = modelManager.modelFileFor(AiModelsCatalog.PADDLE_OCR_V4),
+                            dictFile = modelManager.auxFileFor(AiModelsCatalog.PADDLE_OCR_V4),
+                            bitmap = bitmap
+                        ).getOrNull()?.takeIf { it.isNotBlank() }?.let { extras.add(it) }
+                    }
+                    val res = analyzers.recognizeMultilingualText(
+                        bitmap = bitmap,
+                        extraText = extras.joinToString("\n").takeIf { it.isNotBlank() }
+                    )
+                    val normalized = res.text.lowercase(Locale.ROOT).replace(Regex("\\s+"), " ").trim()
                     val words = if (normalized.isEmpty()) 0 else normalized.split(' ').size
                     detectedWordCount = words
                     aiDao.upsertOcrText(
                         AiOcrTextEntity(
                             mediaId = item.id,
-                            recognizedText = rawText,
+                            recognizedText = res.text,
                             normalizedText = normalized,
-                            wordCount = words
+                            languageHint = res.detectedScripts,
+                            wordCount = words,
+                            detectedScripts = res.detectedScripts,
+                            modelId = res.modelId
                         )
                     )
                     ocrVersion = OCR_VERSION
+                    ocrModelId = activeOcrModelKey
                 }.onFailure { lastError = "OCR: ${it.message}" }
             } else {
                 detectedWordCount = aiDao.getOcrText(item.id)?.wordCount ?: 0
             }
 
-            // 2. Object Detection / Image Labeling
+            // 2. Whole-image Classification Labels
             if (needLabels) {
                 runCatching {
                     val labels = analyzers.detectLabels(bitmap, minConfidence = 0.45f)
@@ -386,14 +583,9 @@ class AiCoordinator(
                             isDismissed = false
                         )
                     }
-                    // OnConflictStrategy.IGNORE preserves any previously dismissed labels.
-                    if (entities.isNotEmpty()) {
-                        aiDao.insertLabelsIgnore(entities)
-                    }
-                    // Optional auto-apply into user Tags (never overwrites manual tags, respects dismissals).
+                    if (entities.isNotEmpty()) aiDao.insertLabelsIgnore(entities)
                     if (settings.autoApplyObjectTags && entities.isNotEmpty()) {
-                        val existing = aiDao.getLabelsForMedia(item.id)
-                            .associateBy { it.normalizedLabel }
+                        val existing = aiDao.getLabelsForMedia(item.id).associateBy { it.normalizedLabel }
                         for (lbl in labels.take(5)) {
                             if (lbl.confidence < AUTO_TAG_MIN_CONFIDENCE) continue
                             val norm = lbl.text.lowercase(Locale.ROOT)
@@ -406,38 +598,93 @@ class AiCoordinator(
                     labelsVersion = LABELS_VERSION
                 }.onFailure { lastError = "Labels: ${it.message}" }
             } else {
-                aiDao.getLabelsForMedia(item.id)
-                    .filterNot { it.isDismissed }
+                aiDao.getLabelsForMedia(item.id).filterNot { it.isDismissed }
                     .forEach { detectedLabelSet.add(it.normalizedLabel) }
             }
 
-            // 3. Visual Embedding (for offline semantic search)
+            // 3. Real Object Detection with Bounding Boxes (EfficientDet ONNX or ML Kit Object Detection)
+            if (needObjects) {
+                runCatching {
+                    val objects = if (activeDetOnnx) {
+                        OnnxModelRunners.runEfficientDet(
+                            engine = onnxEngine,
+                            modelFile = modelManager.modelFileFor(AiModelsCatalog.EFFICIENTDET_ONNX),
+                            bitmap = bitmap
+                        ).getOrElse { analyzers.detectObjects(bitmap) }
+                    } else {
+                        analyzers.detectObjects(bitmap)
+                    }
+                    val entities = objects.map { obj ->
+                        val norm = obj.label.lowercase(Locale.ROOT)
+                        detectedLabelSet.add(norm)
+                        AiDetectedObjectEntity(
+                            mediaId = item.id,
+                            label = obj.label,
+                            normalizedLabel = norm,
+                            confidence = obj.confidence,
+                            leftNorm = obj.leftNorm,
+                            topNorm = obj.topNorm,
+                            rightNorm = obj.rightNorm,
+                            bottomNorm = obj.bottomNorm,
+                            source = obj.source,
+                            modelId = obj.modelId
+                        )
+                    }
+                    aiDao.replaceDetectedObjectsForMedia(item.id, entities)
+                    objectsVersion = OBJECTS_VERSION
+                }.onFailure { lastError = "Objects: ${it.message}" }
+            }
+
+            // 4. Semantic Embedding (MobileCLIP ONNX if verified active, else local visual descriptor)
             if (needEmbed) {
                 runCatching {
-                    val vec = SemanticSearchEngine.computeVisualEmbedding(bitmap)
+                    val vec = if (activeEmbedModelId == AiModelsCatalog.MOBILECLIP_S0) {
+                        OnnxModelRunners.runMobileClipImage(
+                            engine = onnxEngine,
+                            modelFile = modelManager.modelFileFor(AiModelsCatalog.MOBILECLIP_S0),
+                            bitmap = bitmap
+                        ).getOrThrow()
+                    } else {
+                        SemanticSearchEngine.computeVisualEmbedding(bitmap)
+                    }
                     aiDao.upsertEmbedding(
                         AiEmbeddingEntity(
                             mediaId = item.id,
-                            modelId = SemanticSearchEngine.VISUAL_MODEL_ID,
+                            modelId = activeEmbedModelId,
                             dimension = vec.size,
                             vectorBytes = VectorMath.packFloatArray(vec)
                         )
                     )
                     embeddingVersion = EMBEDDING_VERSION
+                    embeddingModelId = activeEmbedModelId
                 }.onFailure { lastError = "Embedding: ${it.message}" }
             }
 
-            // 4. People Recognition & Face Grouping (strictly opt-in + Keystore AES-256-GCM)
+            // 5. People Recognition & Encrypted Face Embeddings (opt-in only, model-scoped matching)
             if (needFaces) {
                 runCatching {
                     aiDao.deleteFacesForMedia(listOf(item.id))
                     val faces = analyzers.detectFaces(bitmap)
+                    val threshold = if (activeFaceModelId == AiModelsCatalog.MOBILEFACENET_ONNX) {
+                        DEEP_FACE_SIMILARITY_THRESHOLD
+                    } else FaceDescriptorExtractor.DEFAULT_SIMILARITY_THRESHOLD
+
                     for (face in faces) {
-                        val descriptor = FaceDescriptorExtractor.extractDescriptor(bitmap, face)
+                        val descriptor = if (activeFaceModelId == AiModelsCatalog.MOBILEFACENET_ONNX) {
+                            OnnxModelRunners.runMobileFaceNet(
+                                engine = onnxEngine,
+                                modelFile = modelManager.modelFileFor(AiModelsCatalog.MOBILEFACENET_ONNX),
+                                source = bitmap,
+                                face = face
+                            ).getOrThrow()
+                        } else {
+                            FaceDescriptorExtractor.extractDescriptor(bitmap, face)
+                        }
                         val encrypted = faceCipher.encrypt(descriptor)
                         var personId = FaceDescriptorExtractor.findBestPersonMatch(
                             vector = descriptor,
-                            groupCentroids = personCentroids
+                            groupCentroids = personCentroids,
+                            threshold = threshold
                         )
                         if (personId == null) {
                             val nextIndex = personCentroids.size + 1
@@ -450,9 +697,8 @@ class AiCoordinator(
                             )
                             personCentroids[personId] = descriptor
                         } else {
-                            // Update running centroid cleanly.
                             val prev = personCentroids[personId]
-                            if (prev != null) {
+                            if (prev != null && prev.size == descriptor.size) {
                                 personCentroids[personId] = VectorMath.computeCentroid(listOf(prev, descriptor))
                             }
                         }
@@ -466,16 +712,17 @@ class AiCoordinator(
                                 bottomNorm = face.bottomNorm,
                                 embeddingIv = encrypted.iv,
                                 encryptedEmbedding = encrypted.ciphertext,
-                                modelId = FaceDescriptorExtractor.LANDMARK_MODEL_ID,
+                                modelId = activeFaceModelId,
                                 qualityScore = face.qualityScore
                             )
                         )
                     }
                     facesVersion = FACES_VERSION
+                    facesModelId = activeFaceModelId
                 }.onFailure { lastError = "Faces: ${it.message}" }
             }
 
-            // 5. Gallery Cleaner Metrics (SHA-256, 64-bit dHash, Laplacian blur, screenshot/doc)
+            // 6. Gallery Cleaner Metrics with explainable quality score
             if (needCleaner) {
                 runCatching {
                     val sha = if (item.sizeBytes in 1..MAX_HASH_FILE_BYTES) {
@@ -494,6 +741,19 @@ class AiCoordinator(
                         detectedWordCount,
                         detectedLabelSet
                     )
+                    val qualityScore = GalleryCleanerAnalyzer.computeQualityScore(
+                        width = item.entity.width,
+                        height = item.entity.height,
+                        sharpness = sharpness,
+                        sizeBytes = item.sizeBytes
+                    )
+                    val reasons = mutableListOf<String>()
+                    if (isBlurry) reasons.add("Soft focus (sharpness ${sharpness.toInt()})")
+                    if (item.entity.width in 1..640 && item.entity.height in 1..640) {
+                        reasons.add("Low resolution (${item.entity.width}×${item.entity.height})")
+                    }
+                    if (isScreenshot) reasons.add("Screenshot folder/name pattern")
+                    if (isDocument) reasons.add("Document/receipt ($detectedWordCount OCR words)")
                     aiDao.upsertCleanerMetrics(
                         AiCleanerMetricsEntity(
                             mediaId = item.id,
@@ -502,7 +762,9 @@ class AiCoordinator(
                             sharpnessScore = sharpness,
                             isBlurry = isBlurry,
                             isScreenshot = isScreenshot,
-                            isDocument = isDocument
+                            isDocument = isDocument,
+                            qualityScore = qualityScore,
+                            explanation = reasons.joinToString(" • ")
                         )
                     )
                     cleanerVersion = CLEANER_VERSION
@@ -519,33 +781,41 @@ class AiCoordinator(
                 sizeBytes = item.sizeBytes,
                 ocrVersion = ocrVersion,
                 labelsVersion = labelsVersion,
+                objectsVersion = objectsVersion,
                 embeddingVersion = embeddingVersion,
                 facesVersion = facesVersion,
                 cleanerVersion = cleanerVersion,
+                ocrModelId = ocrModelId,
+                embeddingModelId = embeddingModelId,
+                facesModelId = facesModelId,
                 lastError = lastError
             )
         )
     }
 
-    /**
-     * Re-clusters all locally stored encrypted face descriptors into clean groups.
-     * Preserves user-named group labels where matched.
-     */
     suspend fun reclusterFaces(): Int = withContext(Dispatchers.IO) {
         runMutex.withLock {
-            val allFaces = aiDao.getAllFaces()
-            if (allFaces.isEmpty()) return@withLock 0
+            val activeModelId = if (isOnnxReady(AiModelsCatalog.MOBILEFACENET_ONNX)) {
+                AiModelsCatalog.MOBILEFACENET_ONNX
+            } else FaceDescriptorExtractor.LANDMARK_MODEL_ID
+
+            val faces = aiDao.getFacesByModel(activeModelId)
+            if (faces.isEmpty()) return@withLock 0
 
             val decrypted = mutableListOf<Pair<AiFaceEntity, FloatArray>>()
-            for (face in allFaces) {
+            for (face in faces) {
                 val vec = faceCipher.decrypt(face.embeddingIv, face.encryptedEmbedding) ?: continue
                 decrypted.add(face to vec)
             }
             if (decrypted.isEmpty()) return@withLock 0
 
+            val threshold = if (activeModelId == AiModelsCatalog.MOBILEFACENET_ONNX) {
+                DEEP_FACE_SIMILARITY_THRESHOLD
+            } else FaceDescriptorExtractor.DEFAULT_SIMILARITY_THRESHOLD
+
             val clusters = VectorMath.clusterEmbeddings(
                 embeddings = decrypted.map { it.second },
-                similarityThreshold = FaceDescriptorExtractor.DEFAULT_SIMILARITY_THRESHOLD
+                similarityThreshold = threshold
             )
             val clusterToPersonId = mutableMapOf<Int, Long>()
             for (i in decrypted.indices) {
@@ -573,8 +843,8 @@ class AiCoordinator(
         }
     }
 
-    private suspend fun loadPersonCentroids(): MutableMap<Long, FloatArray> {
-        val facesByPerson = aiDao.getAllFaces()
+    private suspend fun loadPersonCentroids(modelId: String): MutableMap<Long, FloatArray> {
+        val facesByPerson = aiDao.getFacesByModel(modelId)
             .filter { it.personId != null }
             .groupBy { it.personId!! }
         val result = mutableMapOf<Long, FloatArray>()
@@ -595,14 +865,17 @@ class AiCoordinator(
 
     companion object {
         const val WORK_NAME = "omni_ai_indexing"
-        const val OCR_VERSION = 1
+        const val OCR_VERSION = 2
         const val LABELS_VERSION = 1
+        const val OBJECTS_VERSION = 1
         const val EMBEDDING_VERSION = 1
         const val FACES_VERSION = 1
-        const val CLEANER_VERSION = 1
+        const val CLEANER_VERSION = 2
         private const val ANALYSIS_MAX_DIM = 640
+        private const val LOW_RAM_ANALYSIS_MAX_DIM = 512
         private const val DEFAULT_BATCH_SIZE = 25
         private const val AUTO_TAG_MIN_CONFIDENCE = 0.72f
+        private const val DEEP_FACE_SIMILARITY_THRESHOLD = 0.62f
         private const val MAX_HASH_FILE_BYTES = 100L * 1024L * 1024L
     }
 }

@@ -9,9 +9,12 @@ import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.face.FaceLandmark
 import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
+import com.google.mlkit.vision.objects.ObjectDetection
+import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 import com.google.mlkit.vision.segmentation.Segmentation
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.Closeable
@@ -21,6 +24,23 @@ import kotlin.coroutines.resumeWithException
 data class DetectedLabel(
     val text: String,
     val confidence: Float
+)
+
+data class DetectedObjectInfo(
+    val label: String,
+    val confidence: Float,
+    val leftNorm: Float,
+    val topNorm: Float,
+    val rightNorm: Float,
+    val bottomNorm: Float,
+    val source: String = "MLKIT_OBJ",
+    val modelId: String = "mlkit_object_detection_v1"
+)
+
+data class OcrResult(
+    val text: String,
+    val detectedScripts: String,
+    val modelId: String
 )
 
 data class DetectedFaceInfo(
@@ -33,19 +53,39 @@ data class DetectedFaceInfo(
 )
 
 /**
- * Unified offline inference facade backed by bundled ML Kit models
- * (zero network calls, zero Firebase, zero API keys).
+ * Unified offline vision facade backed by bundled ML Kit models:
+ * - Latin (English) + Devanagari (Hindi) Text Recognition
+ * - Whole-image Classification (Image Labeling)
+ * - Object Detection with bounding boxes (5 coarse categories)
+ * - Face Detection with landmarks
+ * - Selfie Segmentation (person cutouts)
+ *
+ * Zero network calls, zero Firebase, zero API keys.
  */
 class OfflineVisionAnalyzers : Closeable {
 
-    private val textRecognizer by lazy {
+    private val latinTextRecognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    private val devanagariTextRecognizer by lazy {
+        TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
     }
 
     private val imageLabeler by lazy {
         ImageLabeling.getClient(
             ImageLabelerOptions.Builder()
                 .setConfidenceThreshold(0.45f)
+                .build()
+        )
+    }
+
+    private val objectDetector by lazy {
+        ObjectDetection.getClient(
+            ObjectDetectorOptions.Builder()
+                .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
+                .enableMultipleObjects()
+                .enableClassification()
                 .build()
         )
     }
@@ -70,9 +110,32 @@ class OfflineVisionAnalyzers : Closeable {
         )
     }
 
-    suspend fun recognizeText(bitmap: Bitmap): String {
+    suspend fun recognizeText(bitmap: Bitmap): String = recognizeMultilingualText(bitmap).text
+
+    /**
+     * Runs bundled Latin (English) and Devanagari (Hindi) offline OCR models,
+     * merges unique lines for mixed-language photos, and reports detected scripts.
+     */
+    suspend fun recognizeMultilingualText(bitmap: Bitmap, extraText: String? = null): OcrResult {
         val image = InputImage.fromBitmap(bitmap, 0)
-        return textRecognizer.process(image).awaitResult().text.trim()
+        val mergedLines = LinkedHashSet<String>()
+
+        val latinText = runCatching { latinTextRecognizer.process(image).awaitResult().text }.getOrDefault("")
+        latinText.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { mergedLines.add(it) }
+
+        val devanagariText = runCatching { devanagariTextRecognizer.process(image).awaitResult().text }.getOrDefault("")
+        devanagariText.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { mergedLines.add(it) }
+
+        extraText?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() }?.forEach { mergedLines.add(it) }
+
+        val combined = mergedLines.joinToString("\n").trim()
+        val scripts = detectScriptTags(combined)
+        val modelId = if (!extraText.isNullOrBlank()) {
+            "mlkit_latin_devanagari+onnx_ocr"
+        } else {
+            "mlkit_latin_devanagari_v1"
+        }
+        return OcrResult(text = combined, detectedScripts = scripts, modelId = modelId)
     }
 
     suspend fun detectLabels(bitmap: Bitmap, minConfidence: Float = 0.45f): List<DetectedLabel> {
@@ -81,6 +144,44 @@ class OfflineVisionAnalyzers : Closeable {
             .filter { it.confidence >= minConfidence }
             .sortedByDescending { it.confidence }
             .map { DetectedLabel(text = it.text.trim(), confidence = it.confidence) }
+    }
+
+    /**
+     * Runs real bundled ML Kit Object Detection returning normalized bounding boxes
+     * and coarse categories (distinct from whole-image classification labels).
+     */
+    suspend fun detectObjects(bitmap: Bitmap, minConfidence: Float = 0.40f): List<DetectedObjectInfo> {
+        val w = bitmap.width.toFloat().coerceAtLeast(1f)
+        val h = bitmap.height.toFloat().coerceAtLeast(1f)
+        val image = InputImage.fromBitmap(bitmap, 0)
+        val raw = objectDetector.process(image).awaitResult()
+        val results = mutableListOf<DetectedObjectInfo>()
+        for (obj in raw) {
+            val box = obj.boundingBox
+            val left = (box.left / w).coerceIn(0f, 1f)
+            val top = (box.top / h).coerceIn(0f, 1f)
+            val right = (box.right / w).coerceIn(0f, 1f)
+            val bottom = (box.bottom / h).coerceIn(0f, 1f)
+            if (right <= left + 0.01f || bottom <= top + 0.01f) continue
+            val bestLabel = obj.labels.maxByOrNull { it.confidence }
+            val labelText = bestLabel?.text?.takeIf { it.isNotBlank() } ?: "Object"
+            val conf = (bestLabel?.confidence ?: 0.55f).coerceIn(0f, 1f)
+            if (conf >= minConfidence) {
+                results.add(
+                    DetectedObjectInfo(
+                        label = labelText,
+                        confidence = conf,
+                        leftNorm = left,
+                        topNorm = top,
+                        rightNorm = right,
+                        bottomNorm = bottom,
+                        source = "MLKIT_OBJ",
+                        modelId = "mlkit_object_detection_v1"
+                    )
+                )
+            }
+        }
+        return results.sortedByDescending { it.confidence }
     }
 
     suspend fun detectFaces(bitmap: Bitmap): List<DetectedFaceInfo> {
@@ -109,7 +210,7 @@ class OfflineVisionAnalyzers : Closeable {
         return if (maskW == bitmap.width && maskH == bitmap.height) {
             raw
         } else {
-            bilinearUpscaleMask(raw, maskW, maskH, bitmap.width, bitmap.height)
+            OnnxModelRunners.bilinearUpscaleFloatMask(raw, maskW, maskH, bitmap.width, bitmap.height)
         }
     }
 
@@ -160,55 +261,46 @@ class OfflineVisionAnalyzers : Closeable {
         return out
     }
 
-    private fun bilinearUpscaleMask(
-        src: FloatArray,
-        sw: Int,
-        sh: Int,
-        dw: Int,
-        dh: Int
-    ): FloatArray {
-        if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return FloatArray(0)
-        val dst = FloatArray(dw * dh)
-        val scaleX = (sw - 1).coerceAtLeast(1).toFloat() / (dw - 1).coerceAtLeast(1)
-        val scaleY = (sh - 1).coerceAtLeast(1).toFloat() / (dh - 1).coerceAtLeast(1)
-        for (y in 0 until dh) {
-            val sy = y * scaleY
-            val y0 = sy.toInt().coerceIn(0, sh - 1)
-            val y1 = (y0 + 1).coerceIn(0, sh - 1)
-            val fy = sy - y0
-            for (x in 0 until dw) {
-                val sx = x * scaleX
-                val x0 = sx.toInt().coerceIn(0, sw - 1)
-                val x1 = (x0 + 1).coerceIn(0, sw - 1)
-                val fx = sx - x0
-                val v00 = src[y0 * sw + x0]
-                val v10 = src[y0 * sw + x1]
-                val v01 = src[y1 * sw + x0]
-                val v11 = src[y1 * sw + x1]
-                val top = v00 + (v10 - v00) * fx
-                val bot = v01 + (v11 - v01) * fx
-                dst[y * dw + x] = (top + (bot - top) * fy).coerceIn(0f, 1f)
-            }
-        }
-        return dst
-    }
-
     override fun close() {
-        runCatching { textRecognizer.close() }
+        runCatching { latinTextRecognizer.close() }
+        runCatching { devanagariTextRecognizer.close() }
         runCatching { imageLabeler.close() }
+        runCatching { objectDetector.close() }
         runCatching { faceDetector.close() }
         runCatching { selfieSegmenter.close() }
     }
 
     private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { cont ->
-        addOnSuccessListener { result ->
-            if (cont.isActive) cont.resume(result)
-        }
-        addOnFailureListener { error ->
-            if (cont.isActive) cont.resumeWithException(error)
-        }
-        addOnCanceledListener {
-            if (cont.isActive) cont.cancel()
+        addOnSuccessListener { result -> if (cont.isActive) cont.resume(result) }
+        addOnFailureListener { error -> if (cont.isActive) cont.resumeWithException(error) }
+        addOnCanceledListener { if (cont.isActive) cont.cancel() }
+    }
+
+    companion object {
+        /**
+         * Detects Unicode scripts present in OCR output (Latin/English, Devanagari/Hindi, Telugu).
+         */
+        fun detectScriptTags(text: String): String {
+            var hasLatin = false
+            var hasDevanagari = false
+            var hasTelugu = false
+            for (ch in text) {
+                val code = ch.code
+                when {
+                    code in 0x0041..0x007A -> hasLatin = true
+                    code in 0x0900..0x097F -> hasDevanagari = true
+                    code in 0x0C00..0x0C7F -> hasTelugu = true
+                }
+            }
+            val found = mutableListOf<String>()
+            if (hasLatin) found.add("en")
+            if (hasDevanagari) found.add("hi")
+            if (hasTelugu) found.add("te")
+            return when {
+                found.isEmpty() -> "en"
+                found.size == 1 -> found.first()
+                else -> "multi:${found.joinToString(",")}"
+            }
         }
     }
 }
