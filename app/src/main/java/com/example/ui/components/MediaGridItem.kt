@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import android.net.Uri
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,7 +9,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -26,12 +28,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -45,6 +45,13 @@ import coil.request.ImageRequest
 import com.example.data.model.MediaItemUi
 import com.example.ui.theme.parseHexColor
 
+private val TileShape = RoundedCornerShape(3.dp)
+private val SelectedTileShape = RoundedCornerShape(10.dp)
+private val SelectedInnerShape = RoundedCornerShape(7.dp)
+private val PillShape = RoundedCornerShape(6.dp)
+private val PillBackground = Color(0x99000000)
+private val FavoriteTint = Color(0xFFFF5C7C)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MediaGridItem(
@@ -54,29 +61,30 @@ fun MediaGridItem(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
-    thumbPixelSize: Int = 360
+    thumbPixelSize: Int = 288,
+    resumeProgress: Float? = null
 ) {
     val context = LocalContext.current
     val primaryColor = MaterialTheme.colorScheme.primary
-    val borderColor = if (selectionMode) {
-        val animated by animateColorAsState(
-            targetValue = if (isSelected) primaryColor else Color.Transparent,
-            label = "selection_border"
-        )
-        animated
-    } else {
-        Color.Transparent
+    val outerShape = if (isSelected) SelectedTileShape else TileShape
+    val cacheKey = remember(item.id, item.dateModified, thumbPixelSize) {
+        "thumb_${item.id}_${item.dateModified}_$thumbPixelSize"
     }
-    val innerPadding = if (isSelected) 4.dp else 0.dp
-    val imageRequest = remember(item.contentUri, thumbPixelSize, item.isVaultEncrypted) {
+    val imageRequest = remember(item.contentUri, thumbPixelSize, item.isVaultEncrypted, cacheKey) {
         ImageRequest.Builder(context)
             .data(Uri.parse(item.contentUri))
             .size(thumbPixelSize)
-            .crossfade(100)
+            .allowRgb565(true)
+            .crossfade(false)
             .apply {
                 if (item.isVaultEncrypted) {
                     diskCachePolicy(CachePolicy.DISABLED)
                     memoryCachePolicy(CachePolicy.DISABLED)
+                } else {
+                    memoryCacheKey(cacheKey)
+                    diskCacheKey(cacheKey)
+                    memoryCachePolicy(CachePolicy.ENABLED)
+                    diskCachePolicy(CachePolicy.ENABLED)
                 }
             }
             .build()
@@ -85,12 +93,14 @@ fun MediaGridItem(
     Box(
         modifier = modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(if (isSelected) 12.dp else 4.dp))
+            .clip(outerShape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(
-                width = if (isSelected) 2.5.dp else 0.dp,
-                color = borderColor,
-                shape = RoundedCornerShape(if (isSelected) 12.dp else 4.dp)
+            .then(
+                if (isSelected) {
+                    Modifier.border(width = 2.5.dp, color = primaryColor, shape = outerShape)
+                } else {
+                    Modifier
+                }
             )
             .combinedClickable(
                 onClick = onClick,
@@ -104,26 +114,16 @@ fun MediaGridItem(
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .clip(RoundedCornerShape(if (isSelected) 8.dp else 4.dp))
+                .then(
+                    if (isSelected) {
+                        Modifier
+                            .padding(4.dp)
+                            .clip(SelectedInnerShape)
+                    } else {
+                        Modifier
+                    }
+                )
         )
-
-        // Subtle scrim for legibility when badges exist
-        if (item.isVideo || item.isFavorite || item.tags.isNotEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.48f)
-                            )
-                        )
-                    )
-            )
-        }
 
         // Video badge (bottom-left)
         if (item.isVideo) {
@@ -132,38 +132,58 @@ fun MediaGridItem(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(5.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.62f))
+                    .padding(start = 5.dp, end = 5.dp, bottom = if (resumeProgress != null && resumeProgress > 0.02f) 8.dp else 5.dp)
+                    .clip(PillShape)
+                    .background(PillBackground)
                     .padding(horizontal = 5.dp, vertical = 2.dp)
             ) {
                 Icon(
                     imageVector = Icons.Filled.PlayArrow,
                     contentDescription = "Video",
                     tint = Color.White,
-                    modifier = Modifier.size(12.dp)
+                    modifier = Modifier.size(11.dp)
                 )
-                Text(
-                    text = formatDuration(item.durationMs),
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
+                if (item.durationMs > 0L) {
+                    Text(
+                        text = formatDuration(item.durationMs),
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+            if (resumeProgress != null && resumeProgress > 0.02f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(Color(0x66000000))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(resumeProgress.coerceIn(0.02f, 1f))
+                            .background(primaryColor)
+                    )
+                }
             }
         }
 
-        // Tag count indicator (bottom-right)
+        // Tag count pill (bottom-right)
         if (item.tags.isNotEmpty()) {
-            val dotColor = parseHexColor(item.tags.first().colorHex)
+            val dotColor = remember(item.tags.first().colorHex) {
+                parseHexColor(item.tags.first().colorHex)
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(5.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black.copy(alpha = 0.62f))
+                    .clip(PillShape)
+                    .background(PillBackground)
                     .padding(horizontal = 5.dp, vertical = 2.dp)
             ) {
                 Icon(
@@ -176,7 +196,8 @@ fun MediaGridItem(
                     text = item.tags.size.toString(),
                     color = Color.White,
                     fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
             }
         }
@@ -188,14 +209,14 @@ fun MediaGridItem(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(5.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.68f))
+                    .clip(PillShape)
+                    .background(PillBackground)
                     .padding(horizontal = 4.dp, vertical = 3.dp)
             ) {
                 Icon(
                     imageVector = Icons.Filled.Lock,
                     contentDescription = "Encrypted in Private Vault",
-                    tint = Color(0xFF6DD9B1),
+                    tint = primaryColor,
                     modifier = Modifier.size(11.dp)
                 )
             }
@@ -203,34 +224,43 @@ fun MediaGridItem(
 
         // Favorite heart (top-end)
         if (item.isFavorite && !selectionMode) {
-            Icon(
-                imageVector = Icons.Filled.Favorite,
-                contentDescription = "Favorite",
-                tint = Color(0xFFFF5C7C),
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(16.dp)
-            )
+                    .padding(5.dp)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(PillBackground)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Favorite,
+                    contentDescription = "Favorite",
+                    tint = FavoriteTint,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
         }
 
         // Multi-select check indicator
         if (selectionMode) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(if (isSelected) Color.Black.copy(alpha = 0.22f) else Color.Transparent)
-            )
+            if (isSelected) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x33000000))
+                )
+            }
             Icon(
                 imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
                 contentDescription = if (isSelected) "Selected" else "Not selected",
-                tint = if (isSelected) MaterialTheme.colorScheme.primary else Color.White,
+                tint = if (isSelected) primaryColor else Color.White,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(6.dp)
                     .size(22.dp)
                     .clip(CircleShape)
-                    .background(if (isSelected) Color.White else Color.Black.copy(alpha = 0.25f))
+                    .background(if (isSelected) Color.White else Color(0x40000000))
             )
         }
     }

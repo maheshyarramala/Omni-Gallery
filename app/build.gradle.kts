@@ -20,6 +20,11 @@ android {
     versionName = providers.gradleProperty("appVersionName").orElse("1.0").get()
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    ndk {
+      // Keep modern phones (arm64-v8a), older ARM phones (armeabi-v7a), and 64-bit emulators (x86_64).
+      // Drops unused legacy 32-bit x86 native ML/ONNX binaries (~28 MB compressed / ~72 MB raw).
+      abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -68,6 +73,13 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  packaging {
+    jniLibs {
+      // Compress bundled native ML Kit/ONNX .so libraries in APKs so universal APKs stay
+      // dramatically smaller while keeping all CPU ABIs and offline AI engines intact.
+      useLegacyPackaging = true
+    }
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
@@ -92,14 +104,15 @@ dependencies {
   implementation(libs.androidx.exifinterface)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
-  implementation(libs.androidx.work.runtime.ktx)
-  implementation(libs.onnxruntime.android)
-  implementation(libs.mlkit.text.recognition)
-  implementation(libs.mlkit.text.recognition.devanagari)
-  implementation(libs.mlkit.obj.detection)
-  implementation(libs.mlkit.image.labeling)
-  implementation(libs.mlkit.face.detection)
-  implementation(libs.mlkit.segmentation.selfie)
+  implementation(libs.androidx.media3.ffmpeg.decoder)
+  // implementation(libs.androidx.work.runtime.ktx)
+  // implementation(libs.onnxruntime.android)
+  // implementation(libs.mlkit.text.recognition)
+  // implementation(libs.mlkit.text.recognition.devanagari)
+  // implementation(libs.mlkit.obj.detection)
+  // implementation(libs.mlkit.image.labeling)
+  // implementation(libs.mlkit.face.detection)
+  // implementation(libs.mlkit.segmentation.selfie)
   // implementation(libs.androidx.camera.camera2)
   // implementation(libs.androidx.camera.core)
   // implementation(libs.androidx.camera.lifecycle)

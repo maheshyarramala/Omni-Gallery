@@ -28,8 +28,11 @@ import com.example.data.prefs.LockMethod
 import com.example.data.prefs.MediaSortOrder
 import com.example.data.prefs.ThemeMode
 import com.example.data.prefs.ThumbnailSize
+import com.example.data.prefs.VideoPlaybackStore
 import com.example.data.repository.GalleryRepository
 import com.example.security.AppLockManager
+import com.example.ui.player.BackgroundAudioController
+import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,12 +56,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val app = application as TagVaultApplication
     val repository: GalleryRepository = app.repository
     private val prefs = repository.settingsDataStore
+    val playbackStore = VideoPlaybackStore(application)
+    private var lastSyncCheckElapsedMs = 0L
 
     private val _mediaAccess = MutableStateFlow(repository.checkMediaAccess())
     val mediaAccess: StateFlow<MediaAccessLevel> = _mediaAccess.asStateFlow()
 
     private val _isScanning = MutableStateFlow(false)
-    @Volatile private var hasCompletedInitialScan = false
+    private val isSyncInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
     private val _isAppUnlocked = MutableStateFlow(false)
@@ -249,30 +254,53 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _mediaAccess.value = access
 
         if (access == MediaAccessLevel.NONE) {
-            hasCompletedInitialScan = false
             return
         }
 
-        // Activity resumes frequently (picker, settings, share sheet). Only run the
-        // expensive full MediaStore scan on first access or when permission scope changes.
-        if (!hasCompletedInitialScan || access != previousAccess) {
-            rescanMedia()
+        // Only show a loading bar on the very first empty-database index or when permission scope changes.
+        // On normal opens and resumes, silently check in the background and only sync if media changed.
+        if (access != previousAccess) {
+            rescanMedia(showIndicator = true)
+        } else {
+            syncMediaIfChanged(showIndicatorIfEmpty = true)
         }
     }
 
-    fun rescanMedia() {
-        if (_isScanning.value) return
+    fun syncMediaIfChanged(showIndicatorIfEmpty: Boolean = false, force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && lastSyncCheckElapsedMs > 0L && now - lastSyncCheckElapsedMs < 3_000L) {
+            return
+        }
+        if (!isSyncInProgress.compareAndSet(false, true)) return
+        lastSyncCheckElapsedMs = now
         viewModelScope.launch {
-            _isScanning.value = true
-            var succeeded = false
+            var showedSpinner = false
+            try {
+                if (showIndicatorIfEmpty && repository.getDeviceMediaCount() == 0) {
+                    _isScanning.value = true
+                    showedSpinner = true
+                }
+                repository.syncMediaIfChanged()
+            } catch (_: Throwable) {
+                // Silent background check failures should not disturb cached browsing.
+            } finally {
+                if (showedSpinner) _isScanning.value = false
+                isSyncInProgress.set(false)
+            }
+        }
+    }
+
+    fun rescanMedia(showIndicator: Boolean = true) {
+        if (!isSyncInProgress.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            if (showIndicator) _isScanning.value = true
             try {
                 repository.rescanMedia()
-                succeeded = true
             } catch (err: Throwable) {
                 _snackbar.emit("Scan error: ${err.message ?: "Unknown"}")
             } finally {
-                if (succeeded) hasCompletedInitialScan = true
-                _isScanning.value = false
+                if (showIndicator) _isScanning.value = false
+                isSyncInProgress.set(false)
             }
         }
     }
@@ -454,6 +482,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             if (settings.value.recycleBinEnabled) {
                 repository.moveToRecycleBin(items)
+                playbackStore.removeResumePositions(items.map { it.id })
                 _snackbar.emit("Moved ${items.size} item${if (items.size == 1) "" else "s"} to Recycle Bin")
             } else {
                 val result = repository.permanentlyDeleteMediaDirectly(items)
@@ -464,6 +493,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     )
                     _pendingDeleteSender.emit(result.deleteOriginalSender)
                 } else {
+                    playbackStore.removeResumePositions(items.map { it.id })
                     _snackbar.emit("Deleted ${result.deletedCount} item${if (result.deletedCount == 1) "" else "s"}")
                 }
             }
@@ -531,6 +561,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 is PendingDeleteAction.PermanentDelete -> {
                     if (approved) {
                         repository.finalizePendingDelete(action.mediaIds, removeFromBin = action.removeFromBin)
+                        playbackStore.removeResumePositions(action.mediaIds)
                         _snackbar.emit("Permanently deleted ${action.mediaIds.size} item${if (action.mediaIds.size == 1) "" else "s"}")
                     } else {
                         _snackbar.emit("Delete canceled — original kept")
@@ -619,7 +650,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun unlockVault() { _isVaultUnlocked.value = true }
     fun lockVault() {
         _isVaultUnlocked.value = false
-        repository.vaultStorage.clearStreamCache()
+        if (!BackgroundAudioController.isSessionActive.value) {
+            repository.vaultStorage.clearStreamCache()
+        }
     }
 
     fun suppressNextBackgroundLock() {
@@ -670,6 +703,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun setGroupByDate(enabled: Boolean) = viewModelScope.launch { prefs.setGroupByDate(enabled) }
     fun setShowHiddenFolders(show: Boolean) = viewModelScope.launch { prefs.setShowHiddenFolders(show) }
     fun setShowVideosInMainGrid(show: Boolean) = viewModelScope.launch { prefs.setShowVideosInMainGrid(show) }
+    fun setVideosListMode(enabled: Boolean) = viewModelScope.launch { prefs.setVideosListMode(enabled) }
     fun setStripExifOnShare(strip: Boolean) = viewModelScope.launch { prefs.setStripExifOnShare(strip) }
     fun setRecycleBinEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setRecycleBinEnabled(enabled) }
     fun setEditorQuality(quality: Int) = viewModelScope.launch { prefs.setEditorQuality(quality) }

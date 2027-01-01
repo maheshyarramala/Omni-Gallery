@@ -51,10 +51,33 @@ class GalleryRepository(
     fun checkMediaAccess(): MediaAccessLevel = scanner.checkMediaAccess()
     fun requiredPermissions(): Array<String> = scanner.requiredPermissions()
 
+    suspend fun getDeviceMediaCount(): Int = withContext(Dispatchers.IO) {
+        mediaDao.getDeviceMediaCount()
+    }
+
     suspend fun rescanMedia(): Int {
+        val signature = scanner.computeMediaStoreSignature()
         val count = scanner.scanAndSync()
-        settingsDataStore.setLastScanTimestamp(System.currentTimeMillis())
+        settingsDataStore.setLastScanInfo(System.currentTimeMillis(), signature?.token)
         return count
+    }
+
+    /**
+     * Checks a lightweight MediaStore signature first and only runs a full scan/sync
+     * when new, edited, or deleted media is detected (or when the cache is unexpectedly empty).
+     * Returns true if a scan actually ran.
+     */
+    suspend fun syncMediaIfChanged(): Boolean {
+        val current = scanner.computeMediaStoreSignature() ?: return false
+        val stored = settingsDataStore.getLastMediaSignature()
+        val cachedCount = mediaDao.getDeviceMediaCount()
+
+        val cacheIsValid = current.token == stored && (cachedCount > 0 || current.totalItems == 0)
+        if (cacheIsValid) return false
+
+        scanner.scanAndSync()
+        settingsDataStore.setLastScanInfo(System.currentTimeMillis(), current.token)
+        return true
     }
 
     suspend fun importPickedUris(uris: List<Uri>): Int = scanner.importPickedUris(uris)

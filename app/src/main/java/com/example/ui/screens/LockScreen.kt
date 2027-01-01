@@ -9,15 +9,25 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Fingerprint
@@ -119,6 +129,10 @@ fun LockScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .verticalScroll(rememberScrollState())
             .padding(24.dp)
     ) {
         Column(
@@ -170,12 +184,12 @@ fun LockScreen(
                     }
                 )
             } else {
-                // PIN dots indicator
+                // PIN dots indicator (fixed 6 slots so typing digits 5–6 doesn't shift the layout)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.padding(vertical = 8.dp)
                 ) {
-                    repeat(maxOf(4, pinBuffer.length.coerceAtMost(6))) { index ->
+                    repeat(6) { index ->
                         val filled = index < pinBuffer.length
                         Box(
                             modifier = Modifier
@@ -300,7 +314,8 @@ fun LockScreen(
                     }
                 ) {
                     Icon(Icons.Filled.Fingerprint, contentDescription = null)
-                    Text("  Use Biometrics")
+                    Spacer(Modifier.width(8.dp))
+                    Text("Use Biometrics")
                 }
             }
         }
@@ -380,13 +395,19 @@ private fun PatternLockGrid(
             return Offset(cw * col + cw / 2f, ch * row + ch / 2f)
         }
 
-        // Draw connecting lines
+        // Draw connecting lines (dp-scaled for consistent size across screen densities)
+        val lineStroke = 4.dp.toPx()
+        val activeLineStroke = 3.2.dp.toPx()
+        val haloRadius = 18.dp.toPx()
+        val activeDotRadius = 7.dp.toPx()
+        val inactiveDotRadius = 5.5.dp.toPx()
+
         for (i in 0 until selectedNodes.size - 1) {
             drawLine(
                 color = primary,
                 start = centerOf(selectedNodes[i]),
                 end = centerOf(selectedNodes[i + 1]),
-                strokeWidth = 10f,
+                strokeWidth = lineStroke,
                 cap = StrokeCap.Round
             )
         }
@@ -396,7 +417,7 @@ private fun PatternLockGrid(
                 color = primary.copy(alpha = 0.5f),
                 start = centerOf(selectedNodes.last()),
                 end = finger,
-                strokeWidth = 8f,
+                strokeWidth = activeLineStroke,
                 cap = StrokeCap.Round
             )
         }
@@ -406,11 +427,11 @@ private fun PatternLockGrid(
             val c = centerOf(i)
             val active = i in selectedNodes
             if (active) {
-                drawCircle(color = primary.copy(alpha = 0.22f), radius = 34f, center = c)
+                drawCircle(color = primary.copy(alpha = 0.22f), radius = haloRadius, center = c)
             }
             drawCircle(
                 color = if (active) primary else inactive,
-                radius = if (active) 16f else 13f,
+                radius = if (active) activeDotRadius else inactiveDotRadius,
                 center = c
             )
         }

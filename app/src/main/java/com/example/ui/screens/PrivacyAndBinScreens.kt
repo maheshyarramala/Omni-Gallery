@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -38,6 +40,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,11 +87,13 @@ fun RecycleBinScreen(
         TopAppBar(
             title = {
                 Column {
-                    Text("Recycle Bin", style = MaterialTheme.typography.titleLarge)
+                    Text("Recycle Bin", style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         text = "${items.size} deleted item${if (items.size == 1) "" else "s"}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             },
@@ -103,7 +108,7 @@ fun RecycleBinScreen(
                         onClick = { viewModel.restoreFromRecycleBin(items.map { it.mediaId }) },
                         modifier = Modifier.testTag("recycle_restore_all_button")
                     ) {
-                        Text("Restore All")
+                        Text("Restore All", maxLines = 1, softWrap = false)
                     }
                     IconButton(
                         onClick = { showEmptyConfirm = true },
@@ -112,7 +117,8 @@ fun RecycleBinScreen(
                         Icon(Icons.Outlined.DeleteSweep, contentDescription = "Empty recycle bin", tint = MaterialTheme.colorScheme.error)
                     }
                 }
-            }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
         )
 
         if (items.isEmpty()) {
@@ -127,28 +133,37 @@ fun RecycleBinScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(items, key = { it.mediaId }) { entry ->
+                items(items, key = { it.mediaId }, contentType = { "recycle_item" }) { entry ->
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        tonalElevation = 0.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(10.dp)
                         ) {
-                            val isVaultEntry = PrivateVaultStorage.isVaultUri(entry.originalUri)
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
+                            val isVaultEntry = remember(entry.originalUri) {
+                                PrivateVaultStorage.isVaultUri(entry.originalUri)
+                            }
+                            val thumbRequest = remember(entry.originalUri, isVaultEntry) {
+                                ImageRequest.Builder(context)
                                     .data(Uri.parse(entry.originalUri))
                                     .size(180)
+                                    .allowRgb565(true)
+                                    .crossfade(false)
                                     .apply {
                                         if (isVaultEntry) {
                                             diskCachePolicy(CachePolicy.DISABLED)
                                             memoryCachePolicy(CachePolicy.DISABLED)
                                         }
                                     }
-                                    .build(),
+                                    .build()
+                            }
+                            AsyncImage(
+                                model = thumbRequest,
                                 contentDescription = entry.displayName,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -253,11 +268,13 @@ fun PrivateVaultScreen(
         TopAppBar(
             title = {
                 Column {
-                    Text("Private Vault", style = MaterialTheme.typography.titleLarge)
+                    Text("Private Vault", style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         text = "${privateItems.size} locked item${if (privateItems.size == 1) "" else "s"} • AES-256 encrypted",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             },
@@ -275,7 +292,8 @@ fun PrivateVaultScreen(
                         Icon(Icons.Filled.LockOpen, contentDescription = "Unlock all to gallery")
                     }
                 }
-            }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
         )
 
         if (privateItems.isEmpty()) {
@@ -287,12 +305,12 @@ fun PrivateVaultScreen(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(settings.gridColumns),
-                contentPadding = PaddingValues(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                contentPadding = PaddingValues(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(privateItems, key = { it.id }) { item ->
+                items(privateItems, key = { it.id }, contentType = { "media" }) { item ->
                     MediaGridItem(
                         item = item,
                         isSelected = false,
@@ -344,16 +362,26 @@ fun HiddenFoldersScreen(
 
     Column(modifier = modifier.fillMaxSize()) {
         TopAppBar(
-            title = { Text("Hidden & Excluded Folders", style = MaterialTheme.typography.titleLarge) },
+            title = {
+                Text(
+                    "Hidden & Excluded Folders",
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
             navigationIcon = {
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
-            }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
         )
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+            tonalElevation = 0.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
@@ -372,42 +400,52 @@ fun HiddenFoldersScreen(
                 )
             }
         }
-        LazyColumn(
-            contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            items(albums, key = { it.bucketId }) { album ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+        if (albums.isEmpty()) {
+            EmptyStateView(
+                icon = Icons.Outlined.FolderOff,
+                title = "No folders found",
+                subtitle = "Folders will appear here once photos or videos are scanned on your device."
+            )
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(albums, key = { it.bucketId }, contentType = { "folder_row" }) { album ->
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        tonalElevation = 0.dp,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(album.name, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                text = buildString {
-                                    append("${album.itemCount} items")
-                                    if (album.isHidden) append(" • Hidden")
-                                    if (album.isExcluded) append(" • Excluded")
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(onClick = { viewModel.setAlbumHidden(album.bucketId, !album.isHidden) }) {
-                            Icon(
-                                imageVector = if (album.isHidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = if (album.isHidden) "Unhide folder" else "Hide folder",
-                                tint = if (album.isHidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        TextButton(onClick = { viewModel.setAlbumExcluded(album.bucketId, !album.isExcluded) }) {
-                            Text(if (album.isExcluded) "Include" else "Exclude")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(album.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = buildString {
+                                        append("${album.itemCount} items")
+                                        if (album.isHidden) append(" • Hidden")
+                                        if (album.isExcluded) append(" • Excluded")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { viewModel.setAlbumHidden(album.bucketId, !album.isHidden) }) {
+                                Icon(
+                                    imageVector = if (album.isHidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (album.isHidden) "Unhide folder" else "Hide folder",
+                                    tint = if (album.isHidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(onClick = { viewModel.setAlbumExcluded(album.bucketId, !album.isExcluded) }) {
+                                Text(if (album.isExcluded) "Include" else "Exclude", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }

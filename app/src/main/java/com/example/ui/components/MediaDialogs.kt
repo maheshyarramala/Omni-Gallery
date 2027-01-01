@@ -33,10 +33,15 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.DateRange
+import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.PhotoSizeSelectLarge
+import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -70,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.db.AlbumEntity
 import com.example.data.db.TagWithCount
@@ -100,7 +106,10 @@ fun CreateEditTagDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -257,7 +266,8 @@ fun AlbumPickerBottomSheet(
                         supportingContent = {
                             Text(
                                 text = album.relativePath.ifBlank { if (album.isCustomAlbum) "Custom Album" else "Device Folder" },
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         leadingContent = {
@@ -315,139 +325,182 @@ fun FilterBottomSheet(
     filter: GalleryFilterState,
     allTags: List<TagWithCount>,
     albums: List<AlbumEntity>,
+    showHiddenFolders: Boolean = false,
     onApply: (GalleryFilterState) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var draft by remember(filter) { mutableStateOf(filter) }
+    var draft by remember { mutableStateOf(filter) }
+    val matchToggleEnabled = draft.selectedTagIds.size >= 2
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
-                .verticalScroll(rememberScrollState())
+                .padding(bottom = 20.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text("Filter Gallery", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+            ) {
+                Text(
+                    "Filter Gallery",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f)
+                )
                 TextButton(onClick = { draft = GalleryFilterState() }) { Text("Reset") }
             }
 
-            // Media Type
-            Text("Media Type", style = MaterialTheme.typography.titleSmall)
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                MediaTypeFilter.entries.forEachIndexed { index, type ->
-                    SegmentedButton(
-                        selected = draft.mediaType == type,
-                        onClick = { draft = draft.copy(mediaType = type) },
-                        shape = SegmentedButtonDefaults.itemShape(index, MediaTypeFilter.entries.size)
-                    ) {
-                        Text(type.name.lowercase().replaceFirstChar { it.uppercase() })
+            Column(
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 4.dp)
+            ) {
+                // Media Type
+                Text("Media Type", style = MaterialTheme.typography.titleSmall)
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    MediaTypeFilter.entries.forEachIndexed { index, type ->
+                        SegmentedButton(
+                            selected = draft.mediaType == type,
+                            onClick = { draft = draft.copy(mediaType = type) },
+                            shape = SegmentedButtonDefaults.itemShape(index, MediaTypeFilter.entries.size)
+                        ) {
+                            Text(
+                                text = type.name.lowercase().replaceFirstChar { it.uppercase() },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
-            }
 
-            // Favorites toggle
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Favorites only", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                Switch(
-                    checked = draft.favoritesOnly,
-                    onCheckedChange = { draft = draft.copy(favoritesOnly = it) }
-                )
-            }
-
-            // Date range
-            Text("Date Range", style = MaterialTheme.typography.titleSmall)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState())
-            ) {
-                DateRangeFilter.entries.forEach { range ->
-                    FilterChip(
-                        selected = draft.dateRange == range,
-                        onClick = { draft = draft.copy(dateRange = range) },
-                        label = { Text(range.label) }
+                // Favorites toggle
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Favorites only", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = draft.favoritesOnly,
+                        onCheckedChange = { draft = draft.copy(favoritesOnly = it) }
                     )
                 }
-            }
 
-            // Tags with AND/OR toggle
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text("Tags", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                if (draft.selectedTagIds.size >= 2) {
+                // Date range
+                Text("Date Range", style = MaterialTheme.typography.titleSmall)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    DateRangeFilter.entries.forEach { range ->
+                        FilterChip(
+                            selected = draft.dateRange == range,
+                            onClick = { draft = draft.copy(dateRange = range) },
+                            label = { Text(range.label) }
+                        )
+                    }
+                }
+
+                // Tags with stable-height AND/OR toggle so tapping a 2nd tag never shifts chips downward
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Tags", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = if (matchToggleEnabled) "Match mode active" else "Select 2+ tags for AND / OR",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
                     SingleChoiceSegmentedButtonRow {
                         TagMatchMode.entries.forEachIndexed { i, mode ->
                             SegmentedButton(
                                 selected = draft.tagMatchMode == mode,
                                 onClick = { draft = draft.copy(tagMatchMode = mode) },
+                                enabled = matchToggleEnabled,
                                 shape = SegmentedButtonDefaults.itemShape(i, 2)
                             ) {
-                                Text(mode.name)
+                                Text(mode.name, maxLines = 1)
                             }
                         }
                     }
                 }
-            }
-            if (allTags.isEmpty()) {
-                Text("No tags created yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    allTags.forEach { tag ->
-                        val selected = tag.tagId in draft.selectedTagIds
-                        val color = parseHexColor(tag.colorHex)
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                val next = if (selected) draft.selectedTagIds - tag.tagId else draft.selectedTagIds + tag.tagId
-                                draft = draft.copy(selectedTagIds = next)
-                            },
-                            label = { Text("${tag.name} (${tag.itemCount})") },
-                            leadingIcon = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(9.dp)
-                                        .clip(CircleShape)
-                                        .background(color)
-                                )
-                            }
-                        )
-                    }
-                }
-            }
-
-            // Album filter
-            if (albums.isNotEmpty()) {
-                Text("Album", style = MaterialTheme.typography.titleSmall)
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState())
-                ) {
-                    FilterChip(
-                        selected = draft.selectedAlbumId == null,
-                        onClick = { draft = draft.copy(selectedAlbumId = null) },
-                        label = { Text("All Albums") }
+                if (allTags.isEmpty()) {
+                    Text(
+                        "No tags created yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    albums.filterNot { it.isExcluded }.forEach { album ->
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        allTags.forEach { tag ->
+                            val selected = tag.tagId in draft.selectedTagIds
+                            val color = parseHexColor(tag.colorHex)
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    val next = if (selected) draft.selectedTagIds - tag.tagId else draft.selectedTagIds + tag.tagId
+                                    draft = draft.copy(selectedTagIds = next)
+                                },
+                                label = { Text("${tag.name} (${tag.itemCount})") },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(9.dp)
+                                            .clip(CircleShape)
+                                            .background(color)
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Album filter (respects excluded & hidden folder visibility)
+                val visibleAlbums = remember(albums, showHiddenFolders) {
+                    albums.filter { !it.isExcluded && (showHiddenFolders || !it.isHidden) }
+                }
+                if (visibleAlbums.isNotEmpty()) {
+                    Text("Album", style = MaterialTheme.typography.titleSmall)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
                         FilterChip(
-                            selected = draft.selectedAlbumId == album.bucketId,
-                            onClick = { draft = draft.copy(selectedAlbumId = album.bucketId) },
-                            label = { Text(album.name) }
+                            selected = draft.selectedAlbumId == null,
+                            onClick = { draft = draft.copy(selectedAlbumId = null) },
+                            label = { Text("All Albums") }
                         )
+                        visibleAlbums.forEach { album ->
+                            FilterChip(
+                                selected = draft.selectedAlbumId == album.bucketId,
+                                onClick = { draft = draft.copy(selectedAlbumId = album.bucketId) },
+                                label = { Text(album.name) }
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(12.dp))
             Button(
                 onClick = {
                     onApply(draft)
@@ -497,7 +550,7 @@ fun MediaDetailsBottomSheet(
             )
             if (item.isVideo) {
                 if (item.durationMs > 0L) {
-                    DetailRow(Icons.Outlined.Info, "Duration", formatDuration(item.durationMs))
+                    DetailRow(Icons.Outlined.Timer, "Duration", formatDuration(item.durationMs))
                 }
                 val streamDetails = listOfNotNull(
                     exif.videoCodec,
@@ -506,7 +559,7 @@ fun MediaDetailsBottomSheet(
                     exif.orientation
                 ).joinToString("  •  ")
                 if (streamDetails.isNotBlank()) {
-                    DetailRow(Icons.Outlined.Info, "Video Stream", streamDetails)
+                    DetailRow(Icons.Outlined.Videocam, "Video Stream", streamDetails)
                 }
             }
 
@@ -563,12 +616,12 @@ fun MediaDetailsBottomSheet(
                     val camera = listOfNotNull(exif.cameraMake, exif.cameraModel).joinToString(" ")
                     if (camera.isNotBlank()) DetailRow(Icons.Outlined.CameraAlt, "Camera", camera)
                     val exposureSummary = listOfNotNull(exif.aperture, exif.exposureTime, exif.focalLength, exif.iso).joinToString("  •  ")
-                    if (exposureSummary.isNotBlank()) DetailRow(Icons.Outlined.Info, "Exposure", exposureSummary)
+                    if (exposureSummary.isNotBlank()) DetailRow(Icons.Outlined.Tune, "Exposure", exposureSummary)
                     if (exif.dateTimeOriginal != null) DetailRow(Icons.Outlined.DateRange, "EXIF Timestamp", exif.dateTimeOriginal)
-                    if (exif.orientation != null) DetailRow(Icons.Outlined.Info, "Orientation", exif.orientation)
+                    if (exif.orientation != null) DetailRow(Icons.Outlined.ScreenRotation, "Orientation", exif.orientation)
                     if (exif.flash != null || exif.whiteBalance != null) {
                         DetailRow(
-                            Icons.Outlined.Info,
+                            Icons.Outlined.FlashOn,
                             "Flash / WB",
                             listOfNotNull(exif.flash?.let { "Flash: $it" }, exif.whiteBalance?.let { "WB: $it" }).joinToString("  •  ")
                         )

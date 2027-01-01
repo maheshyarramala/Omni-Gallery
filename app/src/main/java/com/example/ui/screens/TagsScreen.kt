@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,6 +51,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -60,6 +67,9 @@ import com.example.ui.GalleryViewModel
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.CreateEditTagDialog
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.atmosphericBackdrop
+import com.example.ui.components.pressScale
+import com.example.ui.theme.TabularMetaStyle
 import com.example.ui.theme.parseHexColor
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -88,16 +98,22 @@ fun TagsScreen(
 
     val totalTaggedLinks = remember(allTags) { allTags.sumOf { it.itemCount } }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .atmosphericBackdrop()
+    ) {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
                 title = {
                     Column {
-                        Text("Smart Tags", style = MaterialTheme.typography.titleLarge)
+                        Text("Tags", style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            text = "${allTags.size} tag${if (allTags.size == 1) "" else "s"} • $totalTaggedLinks assignment${if (totalTaggedLinks == 1) "" else "s"}",
+                            text = "${allTags.size} tag${if (allTags.size == 1) "" else "s"} • $totalTaggedLinks linked",
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -109,7 +125,7 @@ fun TagsScreen(
                         Icon(Icons.Filled.Search, contentDescription = "Search by tag")
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
             )
 
             Column(
@@ -124,7 +140,13 @@ fun TagsScreen(
                     placeholder = { Text("Filter tags…") },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        focusedIndicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                        unfocusedIndicatorColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("tags_search_input")
@@ -132,13 +154,15 @@ fun TagsScreen(
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                 ) {
                     TagSortOrder.entries.forEach { order ->
                         FilterChip(
                             selected = sortOrder == order,
                             onClick = { viewModel.setTagSortOrder(order) },
-                            label = { Text(order.label) },
+                            label = { Text(order.label, maxLines = 1) },
                             modifier = Modifier.testTag("tag_sort_${order.name.lowercase()}")
                         )
                     }
@@ -155,7 +179,8 @@ fun TagsScreen(
                         stringResource(R.string.no_tags_yet)
                     },
                     actionLabel = "Create Tag",
-                    onAction = { showCreateDialog = true }
+                    onAction = { showCreateDialog = true },
+                    illustrationRes = R.drawable.img_empty_gallery_1798808225480
                 )
             } else {
                 LazyColumn(
@@ -165,7 +190,7 @@ fun TagsScreen(
                         .fillMaxSize()
                         .testTag("tags_list")
                 ) {
-                    items(filteredTags, key = { it.tagId }) { tag ->
+                    items(filteredTags, key = { it.tagId }, contentType = { "tag" }) { tag ->
                         TagRowCard(
                             tag = tag,
                             onClick = { onOpenTag(tag.tagId, tag.name) },
@@ -179,6 +204,7 @@ fun TagsScreen(
 
         FloatingActionButton(
             onClick = { showCreateDialog = true },
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
@@ -237,15 +263,26 @@ private fun TagRowCard(
     onDelete: () -> Unit
 ) {
     val accent = parseHexColor(tag.colorHex)
+    val haptics = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
     var showMenu by remember { mutableStateOf(false) }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 1.dp,
+        border = BorderStroke(0.7.dp, accent.copy(alpha = 0.28f)),
+        shadowElevation = 2.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .pressScale(interactionSource, pressedScale = 0.975f)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+            )
             .testTag("tag_card_${tag.tagId}")
     ) {
         Row(
@@ -287,12 +324,12 @@ private fun TagRowCard(
                 }
             }
             Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = accent.copy(alpha = 0.14f)
+                shape = CircleShape,
+                color = accent.copy(alpha = 0.16f)
             ) {
                 Text(
                     text = tag.itemCount.toString(),
-                    style = MaterialTheme.typography.labelLarge,
+                    style = TabularMetaStyle,
                     fontWeight = FontWeight.Bold,
                     color = accent,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -309,8 +346,8 @@ private fun TagRowCard(
                         onClick = { showMenu = false; onEdit() }
                     )
                     DropdownMenuItem(
-                        text = { Text("Delete tag", color = Color(0xFFD32F2F)) },
-                        leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = Color(0xFFD32F2F)) },
+                        text = { Text("Delete tag", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
                         onClick = { showMenu = false; onDelete() }
                     )
                 }

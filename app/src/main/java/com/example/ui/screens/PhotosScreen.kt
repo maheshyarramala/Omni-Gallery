@@ -23,12 +23,15 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.ViewCompact
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -61,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -76,11 +80,14 @@ import com.example.ui.components.EmptyStateView
 import com.example.ui.components.FilterBottomSheet
 import com.example.ui.components.GalleryFastScroller
 import com.example.ui.components.MediaGridItem
+import com.example.ui.components.MemoriesHeroCarousel
 import com.example.ui.components.PartialAccessBanner
 import com.example.ui.components.PermissionGateCard
 import com.example.ui.components.SelectionBatchActionBar
 import com.example.ui.components.ShareOptionsDialog
 import com.example.ui.components.TagAssignBottomSheet
+import com.example.ui.components.atmosphericBackdrop
+import com.example.ui.components.buildMemoryHighlights
 import com.example.ui.components.formatFastScrollDateLabel
 import com.example.ui.theme.parseHexColor
 
@@ -89,10 +96,13 @@ import com.example.ui.theme.parseHexColor
 fun PhotosScreen(
     viewModel: GalleryViewModel,
     onOpenSearch: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenMedia: (MediaItemUi, List<Long>) -> Unit,
     onRequestPermissions: () -> Unit,
     onPickPhotos: () -> Unit,
     onOpenAppSettings: () -> Unit,
+    onOpenFavorites: () -> Unit = {},
+    onOpenHighlight: (String, List<Long>) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -115,25 +125,36 @@ fun PhotosScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val thumbPx = when (settings.thumbnailSize) {
-        ThumbnailSize.SMALL -> 260
-        ThumbnailSize.MEDIUM -> 380
-        ThumbnailSize.LARGE -> 540
+        ThumbnailSize.SMALL -> 192
+        ThumbnailSize.MEDIUM -> 288
+        ThumbnailSize.LARGE -> 400
     }
 
     val grouped by viewModel.mainGalleryGrouped.collectAsStateWithLifecycle()
     val orderedIds = remember(items) { items.map { it.id } }
     val gridState = rememberLazyGridState()
+    val primaryAccent = MaterialTheme.colorScheme.primary
+    val tertiaryAccent = MaterialTheme.colorScheme.tertiary
+    val memoryHighlights = remember(items, filter.isActive, primaryAccent, tertiaryAccent) {
+        if (filter.isActive) emptyList()
+        else buildMemoryHighlights(items, primaryAccent, tertiaryAccent)
+    }
+    val showMemories = memoryHighlights.isNotEmpty() && selectedIds.isEmpty()
 
     // Flat timestamp + media index arrays aligned to LazyVerticalGrid positions (including date headers)
     // for O(1) fast-scroll date bubble lookups and exact thumbnail prefetching.
-    val (gridTimestamps, gridMediaIndices) = remember(items, grouped, settings.groupByDate) {
+    val (gridTimestamps, gridMediaIndices) = remember(items, grouped, settings.groupByDate, showMemories) {
+        val offset = if (showMemories) 1 else 0
         if (settings.groupByDate && grouped.isNotEmpty()) {
-            val total = grouped.sumOf { 1 + it.items.size }
+            val total = offset + grouped.sumOf { 1 + it.items.size }
             val timestamps = LongArray(total)
             val mediaIndices = IntArray(total) { -1 }
             val idToItemIndex = HashMap<Long, Int>(items.size)
             items.forEachIndexed { idx, item -> idToItemIndex[item.id] = idx }
-            var pos = 0
+            var pos = offset
+            if (showMemories) {
+                timestamps[0] = items.firstOrNull()?.dateTaken ?: 0L
+            }
             for (group in grouped) {
                 timestamps[pos] = group.items.firstOrNull()?.dateTaken ?: 0L
                 mediaIndices[pos] = -1
@@ -146,8 +167,16 @@ fun PhotosScreen(
             }
             timestamps to mediaIndices
         } else {
-            val timestamps = LongArray(items.size) { idx -> items[idx].dateTaken }
-            val mediaIndices = IntArray(items.size) { idx -> idx }
+            val total = offset + items.size
+            val timestamps = LongArray(total)
+            val mediaIndices = IntArray(total) { -1 }
+            if (showMemories) {
+                timestamps[0] = items.firstOrNull()?.dateTaken ?: 0L
+            }
+            items.forEachIndexed { idx, item ->
+                timestamps[offset + idx] = item.dateTaken
+                mediaIndices[offset + idx] = idx
+            }
             timestamps to mediaIndices
         }
     }
@@ -164,17 +193,22 @@ fun PhotosScreen(
             .collect { lastVisible ->
                 if (lastVisible < 0) return@collect
                 val start = (lastVisible + 1).coerceAtLeast(lastPrefetchedEnd + 1)
-                val end = (lastVisible + 18).coerceAtMost(gridMediaIndices.lastIndex)
+                val end = (lastVisible + 12).coerceAtMost(gridMediaIndices.lastIndex)
                 if (start <= end) {
                     for (gridIdx in start..end) {
                         val itemIdx = gridMediaIndices[gridIdx]
                         if (itemIdx !in items.indices) continue
                         val candidate = items[itemIdx]
                         if (!candidate.isVaultEncrypted) {
+                            val prefetchKey = "thumb_${candidate.id}_${candidate.dateModified}_$thumbPx"
                             imageLoader.enqueue(
                                 ImageRequest.Builder(context)
                                     .data(Uri.parse(candidate.contentUri))
                                     .size(thumbPx)
+                                    .memoryCacheKey(prefetchKey)
+                                    .diskCacheKey(prefetchKey)
+                                    .allowRgb565(true)
+                                    .crossfade(false)
                                     .build()
                             )
                         }
@@ -184,20 +218,33 @@ fun PhotosScreen(
             }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .atmosphericBackdrop()
+    ) {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
                 title = {
                     Column {
                         Text(
                             text = stringResource(R.string.app_full_name),
-                            style = MaterialTheme.typography.titleLarge
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         if (items.isNotEmpty()) {
                             Text(
-                                text = "${items.size} item${if (items.size == 1) "" else "s"}",
+                                text = if (filter.isActive) {
+                                    "${items.size} matching item${if (items.size == 1) "" else "s"}"
+                                } else {
+                                    "${items.size} photo${if (items.size == 1) "" else "s"} & video${if (items.size == 1) "" else "s"}"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -207,7 +254,7 @@ fun PhotosScreen(
                         onClick = onOpenSearch,
                         modifier = Modifier.testTag("photos_search_button")
                     ) {
-                        Icon(Icons.Filled.Search, contentDescription = "Search by tag or filename")
+                        Icon(Icons.Filled.Search, contentDescription = "Search")
                     }
                     IconButton(
                         onClick = { showFilterSheet = true },
@@ -220,8 +267,14 @@ fun PhotosScreen(
                                 }
                             }
                         ) {
-                            Icon(Icons.Filled.FilterList, contentDescription = "Filter gallery")
+                            Icon(Icons.Filled.FilterList, contentDescription = "Filter")
                         }
+                    }
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.testTag("nav_settings")
+                    ) {
+                        Icon(Icons.Outlined.Settings, contentDescription = "Settings")
                     }
                     Box {
                         IconButton(
@@ -232,6 +285,41 @@ fun PhotosScreen(
                         }
                         DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                             DropdownMenuItem(
+                                text = { Text("Columns: ${settings.gridColumns}") },
+                                leadingIcon = { Icon(Icons.Outlined.ViewCompact, contentDescription = null) },
+                                onClick = {
+                                    val next = if (settings.gridColumns >= 5) 2 else settings.gridColumns + 1
+                                    viewModel.setGridColumns(next)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (settings.groupByDate) "Hide date headers" else "Group by date") },
+                                onClick = {
+                                    showMenu = false
+                                    viewModel.setGroupByDate(!settings.groupByDate)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Newest first") },
+                                trailingIcon = if (settings.sortOrder == MediaSortOrder.NEWEST) {
+                                    { Icon(Icons.Filled.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary) }
+                                } else null,
+                                onClick = {
+                                    showMenu = false
+                                    viewModel.setSortOrder(MediaSortOrder.NEWEST)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Oldest first") },
+                                trailingIcon = if (settings.sortOrder == MediaSortOrder.OLDEST) {
+                                    { Icon(Icons.Filled.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary) }
+                                } else null,
+                                onClick = {
+                                    showMenu = false
+                                    viewModel.setSortOrder(MediaSortOrder.OLDEST)
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Rescan media") },
                                 leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
                                 onClick = {
@@ -240,36 +328,15 @@ fun PhotosScreen(
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("Columns: ${settings.gridColumns} (tap to cycle)") },
-                                leadingIcon = { Icon(Icons.Outlined.ViewCompact, contentDescription = null) },
-                                onClick = {
-                                    val next = if (settings.gridColumns >= 5) 2 else settings.gridColumns + 1
-                                    viewModel.setGridColumns(next)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(if (settings.groupByDate) "Disable date grouping" else "Enable date grouping") },
+                                text = { Text("Saved / Favorites") },
+                                leadingIcon = { Icon(Icons.Filled.FavoriteBorder, contentDescription = null) },
                                 onClick = {
                                     showMenu = false
-                                    viewModel.setGroupByDate(!settings.groupByDate)
+                                    onOpenFavorites()
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("Sort: Newest first${if (settings.sortOrder == MediaSortOrder.NEWEST) " ✓" else ""}") },
-                                onClick = {
-                                    showMenu = false
-                                    viewModel.setSortOrder(MediaSortOrder.NEWEST)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Sort: Oldest first${if (settings.sortOrder == MediaSortOrder.OLDEST) " ✓" else ""}") },
-                                onClick = {
-                                    showMenu = false
-                                    viewModel.setSortOrder(MediaSortOrder.OLDEST)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Add selected photos") },
+                                text = { Text("Add photos") },
                                 leadingIcon = { Icon(Icons.Outlined.PhotoLibrary, contentDescription = null) },
                                 onClick = {
                                     showMenu = false
@@ -280,15 +347,13 @@ fun PhotosScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent
                 )
             )
 
-            if (isScanning) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-
-            if (mediaAccess == MediaAccessLevel.NONE && items.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (mediaAccess == MediaAccessLevel.NONE && items.isEmpty()) {
                 PermissionGateCard(
                     onGrantAccess = onRequestPermissions,
                     onPickPhotos = onPickPhotos,
@@ -369,7 +434,8 @@ fun PhotosScreen(
                     actionLabel = if (filter.isActive) "Clear Filters" else "Pick Photos",
                     onAction = {
                         if (filter.isActive) viewModel.clearGalleryFilters() else onPickPhotos()
-                    }
+                    },
+                    illustrationRes = R.drawable.img_empty_gallery_1798808225480
                 )
             } else {
                 val selectionMode = selectedIds.isNotEmpty()
@@ -378,31 +444,50 @@ fun PhotosScreen(
                         state = gridState,
                         columns = GridCells.Fixed(settings.gridColumns),
                         contentPadding = PaddingValues(
-                            start = 4.dp,
-                            end = 4.dp,
-                            top = 4.dp,
+                            start = 2.dp,
+                            end = 2.dp,
+                            top = 2.dp,
                             bottom = if (selectionMode) 128.dp else 16.dp
                         ),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("photos_grid")
                     ) {
+                        if (showMemories) {
+                            item(
+                                key = "memories_hero_row",
+                                contentType = "hero",
+                                span = { GridItemSpan(maxLineSpan) }
+                            ) {
+                                MemoriesHeroCarousel(
+                                    highlights = memoryHighlights,
+                                    onOpenHighlight = { highlight ->
+                                        onOpenHighlight(highlight.title, highlight.orderedIds)
+                                    }
+                                )
+                            }
+                        }
                         if (settings.groupByDate) {
                             grouped.forEach { group ->
                                 item(
                                     key = "header_${group.header}",
+                                    contentType = "header",
                                     span = { GridItemSpan(maxLineSpan) }
                                 ) {
                                     Text(
                                         text = group.header,
                                         style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
                                     )
                                 }
-                                items(group.items, key = { it.id }) { item ->
+                                items(
+                                    items = group.items,
+                                    key = { it.id },
+                                    contentType = { "media" }
+                                ) { item ->
                                     MediaGridItem(
                                         item = item,
                                         isSelected = item.id in selectedIds,
@@ -417,7 +502,11 @@ fun PhotosScreen(
                                 }
                             }
                         } else {
-                            items(items, key = { it.id }) { item ->
+                            items(
+                                items = items,
+                                key = { it.id },
+                                contentType = { "media" }
+                            ) { item ->
                                 MediaGridItem(
                                     item = item,
                                     isSelected = item.id in selectedIds,
@@ -440,6 +529,15 @@ fun PhotosScreen(
                             val ts = gridTimestamps.getOrElse(idx) { 0L }
                             formatFastScrollDateLabel(ts)
                         }
+                    )
+                }
+            }
+                }
+                if (isScanning) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
                     )
                 }
             }
@@ -469,6 +567,7 @@ fun PhotosScreen(
             filter = filter,
             allTags = tags,
             albums = albums,
+            showHiddenFolders = settings.showHiddenFolders,
             onApply = { newFilter -> viewModel.updateGalleryFilter { newFilter } },
             onDismiss = { showFilterSheet = false }
         )

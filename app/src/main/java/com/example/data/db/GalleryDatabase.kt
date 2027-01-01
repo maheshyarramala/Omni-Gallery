@@ -16,19 +16,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FavoriteEntity::class,
         HiddenMediaEntity::class,
         RecycleBinEntity::class,
-        UserPreferencesEntity::class,
-        AiIndexStateEntity::class,
-        AiOcrTextEntity::class,
-        AiPhotoLabelEntity::class,
-        AiDetectedObjectEntity::class,
-        AiEmbeddingEntity::class,
-        AiPersonGroupEntity::class,
-        AiFaceEntity::class,
-        AiCleanerMetricsEntity::class,
-        AiProtectedFolderEntity::class,
-        AiModelEntity::class
+        UserPreferencesEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -36,7 +26,6 @@ abstract class GalleryDatabase : RoomDatabase() {
     abstract fun tagDao(): TagDao
     abstract fun albumDao(): AlbumDao
     abstract fun preferenceDao(): PreferenceDao
-    abstract fun aiDao(): AiDao
 
     companion object {
         const val DB_NAME = "tagvault_gallery.db"
@@ -251,6 +240,21 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS `ai_index_state`")
+                db.execSQL("DROP TABLE IF EXISTS `ai_ocr_text`")
+                db.execSQL("DROP TABLE IF EXISTS `ai_photo_labels`")
+                db.execSQL("DROP TABLE IF EXISTS `ai_detected_objects`")
+                db.execSQL("DROP TABLE IF EXISTS `ai_embeddings`")
+                db.execSQL("DROP TABLE IF EXISTS `ai_person_groups`")
+                db.execSQL("DROP TABLE IF EXISTS `ai_faces`")
+                db.execSQL("DROP TABLE IF EXISTS `ai_cleaner_metrics`")
+                db.execSQL("DROP TABLE IF EXISTS `ai_protected_folders`")
+                db.execSQL("DROP TABLE IF EXISTS `ai_models`")
+            }
+        }
+
         @Volatile
         private var INSTANCE: GalleryDatabase? = null
 
@@ -261,8 +265,8 @@ abstract class GalleryDatabase : RoomDatabase() {
                     GalleryDatabase::class.java,
                     DB_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-                    // Never erase user tags, albums, favorites, AI indexes, or vault metadata on a schema change.
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    // Never erase user tags, albums, favorites, or vault metadata on a schema change.
                     .build()
                     .also { INSTANCE = it }
             }

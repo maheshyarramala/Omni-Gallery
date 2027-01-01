@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,6 +38,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,8 +50,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.db.TagEntity
 import com.example.data.db.TagWithCount
@@ -97,6 +102,7 @@ fun TagAssignBottomSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
         ) {
@@ -190,6 +196,7 @@ fun TagAssignBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .weight(1f, fill = false)
                     .heightIn(max = 320.dp)
                     .verticalScroll(rememberScrollState())
             ) {
@@ -300,7 +307,7 @@ fun TagAssignBottomSheet(
                             .testTag("tag_sheet_remove_button"),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("Remove Selected")
+                        Text("Remove Selected", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 } else {
                     OutlinedButton(
@@ -310,7 +317,7 @@ fun TagAssignBottomSheet(
                             .height(48.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("Cancel")
+                        Text("Cancel", maxLines = 1)
                     }
                 }
                 Button(
@@ -326,7 +333,9 @@ fun TagAssignBottomSheet(
                 ) {
                     Text(
                         text = if (showRemoveOption) "Add Tags" else "Save Tags",
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -341,16 +350,20 @@ fun TagColorPickerRow(
     modifier: Modifier = Modifier
 ) {
     Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = modifier.fillMaxWidth()
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
     ) {
         TagPalette.Colors.take(8).forEach { hex ->
             val color = parseHexColor(hex)
             val isSelected = hex.equals(selectedHex, ignoreCase = true)
+            val checkInk = if (color.luminance() > 0.52f) Color(0xFF111116) else Color.White
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(30.dp)
+                    .minimumInteractiveComponentSize()
+                    .size(32.dp)
                     .clip(CircleShape)
                     .background(color)
                     .border(
@@ -364,7 +377,7 @@ fun TagColorPickerRow(
                     Icon(
                         imageVector = Icons.Filled.Check,
                         contentDescription = "Selected color",
-                        tint = Color.White,
+                        tint = checkInk,
                         modifier = Modifier.size(16.dp)
                     )
                 }

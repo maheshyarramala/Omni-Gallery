@@ -19,6 +19,9 @@ interface MediaDao {
     @Query("SELECT id FROM photo_metadata WHERE is_local_import = 0 AND id NOT IN (SELECT media_id FROM hidden_media)")
     suspend fun getAllDeviceMediaIds(): List<Long>
 
+    @Query("SELECT COUNT(*) FROM photo_metadata WHERE is_local_import = 0 AND id NOT IN (SELECT media_id FROM hidden_media)")
+    suspend fun getDeviceMediaCount(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(items: List<PhotoMetadataEntity>)
 

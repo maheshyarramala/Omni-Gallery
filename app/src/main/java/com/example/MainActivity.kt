@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -23,6 +24,7 @@ import com.example.data.media.MediaAccessLevel
 import com.example.data.media.MediaStoreObserver
 import com.example.ui.GalleryViewModel
 import com.example.ui.navigation.TagVaultAppRoot
+import com.example.ui.player.ActivePipController
 import com.example.ui.theme.TagVaultTheme
 
 class MainActivity : FragmentActivity() {
@@ -30,6 +32,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handlePlaybackIntent(intent)
 
         setContent {
             val viewModel: GalleryViewModel = viewModel()
@@ -56,7 +59,7 @@ class MainActivity : FragmentActivity() {
                     scope = observerScope,
                     onMediaChanged = {
                         if (viewModel.mediaAccess.value != MediaAccessLevel.NONE) {
-                            viewModel.rescanMedia()
+                            viewModel.syncMediaIfChanged()
                         }
                     }
                 )
@@ -112,6 +115,25 @@ class MainActivity : FragmentActivity() {
                     }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handlePlaybackIntent(intent)
+    }
+
+    private fun handlePlaybackIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(com.example.ui.player.BackgroundAudioService.EXTRA_OPEN_AUDIO_PLAYER, false) == true) {
+            com.example.ui.player.BackgroundAudioController.requestOpenPlayer()
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S) {
+            ActivePipController.requestEnterPipOnUserLeave()
         }
     }
 }

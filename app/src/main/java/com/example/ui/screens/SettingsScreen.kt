@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,12 +22,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.DeleteSweep
-import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.GridView
@@ -42,6 +41,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,10 +63,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.prefs.AccentPreset
 import com.example.data.prefs.LockMethod
@@ -74,6 +78,7 @@ import com.example.data.prefs.ThemeMode
 import com.example.data.prefs.ThumbnailSize
 import com.example.security.AppLockManager
 import com.example.ui.GalleryViewModel
+import com.example.ui.components.atmosphericBackdrop
 import com.example.ui.components.formatDateTime
 import com.example.ui.theme.parseHexColor
 
@@ -85,10 +90,8 @@ fun SettingsScreen(
     onOpenPrivateVault: () -> Unit,
     onOpenHiddenFolders: () -> Unit,
     onOpenTags: () -> Unit,
-    onOpenAiHub: () -> Unit,
-    onOpenPeople: () -> Unit,
-    onOpenCleaner: () -> Unit,
     onSetupLock: (LockMethod) -> Unit,
+    onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -101,10 +104,21 @@ fun SettingsScreen(
     var showLockChoiceDialog by remember { mutableStateOf(false) }
     val bioAvailable = remember { AppLockManager.isBiometricAvailable(context) }
 
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .atmosphericBackdrop()
+    ) {
         TopAppBar(
-            title = { Text("Settings", style = MaterialTheme.typography.titleLarge) },
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            title = { Text("Settings", style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            navigationIcon = {
+                if (onBack != null) {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back_button")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
         )
 
         LazyColumn(
@@ -126,7 +140,11 @@ fun SettingsScreen(
                                 shape = SegmentedButtonDefaults.itemShape(idx, ThemeMode.entries.size),
                                 modifier = Modifier.testTag("theme_${mode.name.lowercase()}")
                             ) {
-                                Text(mode.name.lowercase().replaceFirstChar { it.uppercase() }, maxLines = 1)
+                                Text(
+                                    text = if (mode == ThemeMode.AMOLED) "AMOLED" else mode.name.lowercase().replaceFirstChar { it.uppercase() },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -139,28 +157,49 @@ fun SettingsScreen(
                     )
 
                     if (!settings.dynamicColors) {
-                        Text("Accent Color", style = MaterialTheme.typography.labelLarge)
+                        Text("Accent", style = MaterialTheme.typography.labelLarge)
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.horizontalScroll(rememberScrollState())
                         ) {
                             AccentPreset.entries.forEach { preset ->
                                 val c = parseHexColor(preset.primaryHex)
                                 val active = settings.accentPreset == preset
-                                Box(
-                                    contentAlignment = Alignment.Center,
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(c)
-                                        .border(
-                                            width = if (active) 2.5.dp else 0.dp,
-                                            color = if (active) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                                            shape = CircleShape
-                                        )
+                                        .clip(RoundedCornerShape(12.dp))
                                         .clickable { viewModel.setAccentPreset(preset) }
+                                        .padding(horizontal = 4.dp, vertical = 4.dp)
                                 ) {
-                                    if (active) Icon(Icons.Filled.Check, contentDescription = preset.displayName, tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(c)
+                                            .border(
+                                                width = if (active) 2.5.dp else 0.dp,
+                                                color = if (active) MaterialTheme.colorScheme.onSurface else Color.Transparent,
+                                                shape = CircleShape
+                                            )
+                                    ) {
+                                        if (active) {
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                contentDescription = preset.displayName,
+                                                tint = if (c.luminance() > 0.52f) Color(0xFF111116) else Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = preset.displayName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
                                 }
                             }
                         }
@@ -176,18 +215,21 @@ fun SettingsScreen(
                     }
                     Slider(
                         value = settings.gridColumns.toFloat(),
-                        onValueChange = { viewModel.setGridColumns(it.toInt()) },
+                        onValueChange = { viewModel.setGridColumns(it.roundToInt()) },
                         valueRange = 2f..6f,
                         steps = 3
                     )
 
                     Text("Thumbnail size", style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
                         ThumbnailSize.entries.forEach { size ->
                             FilterChip(
                                 selected = settings.thumbnailSize == size,
                                 onClick = { viewModel.setThumbnailSize(size) },
-                                label = { Text(size.name.lowercase().replaceFirstChar { it.uppercase() }) }
+                                label = { Text(size.name.lowercase().replaceFirstChar { it.uppercase() }, maxLines = 1) }
                             )
                         }
                     }
@@ -269,33 +311,6 @@ fun SettingsScreen(
                         subtitle = "Protects GPS location & camera metadata",
                         checked = settings.stripExifOnShare,
                         onCheckedChange = { viewModel.setStripExifOnShare(it) }
-                    )
-                }
-            }
-
-            // Offline AI & Smart Tools
-            item {
-                SettingsSection("Offline AI & Smart Tools", Icons.Outlined.AutoAwesome) {
-                    SettingsNavRow(
-                        icon = Icons.Outlined.AutoAwesome,
-                        title = "Offline AI Studio",
-                        subtitle = "Smart search, OCR, auto labels, indexing & ONNX models",
-                        onClick = onOpenAiHub,
-                        testTag = "settings_ai_hub_row"
-                    )
-                    SettingsNavRow(
-                        icon = Icons.Outlined.Face,
-                        title = "People & Face Grouping",
-                        subtitle = "Opt-in on-device albums with encrypted descriptors",
-                        onClick = onOpenPeople,
-                        testTag = "settings_people_row"
-                    )
-                    SettingsNavRow(
-                        icon = Icons.Outlined.CleaningServices,
-                        title = "AI Gallery Cleaner",
-                        subtitle = "Duplicates, similar shots, blur & large file cleanup",
-                        onClick = onOpenCleaner,
-                        testTag = "settings_cleaner_row"
                     )
                 }
             }
@@ -415,7 +430,7 @@ fun SettingsScreen(
             title = { Text("Omni Gallery") },
             text = {
                 Text(
-                    "Version 1.0\n\nA fast, offline-first Android photo & video gallery inspired by Fossify Gallery, featuring Smart Multi-Tag organization, instant AND/OR tag search, built-in photo editing, Media3 video playback, EXIF inspection & stripping, Recycle Bin, and PIN/Pattern/Biometric Private Vault.\n\n100% of your media and tags stay on your device."
+                    "Version 1.0\n\nA fast, private, offline-first gallery with smart multi-tags, photo editing, video playback, EXIF stripping, Recycle Bin, and an encrypted Private Vault.\n\nAll photos and tags stay strictly on your device."
                 )
             },
             confirmButton = {
@@ -434,7 +449,8 @@ private fun SettingsSection(
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 1.dp,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 0.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(

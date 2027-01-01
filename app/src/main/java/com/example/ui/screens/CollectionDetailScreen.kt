@@ -18,6 +18,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.MediaItemUi
@@ -37,6 +39,7 @@ import com.example.ui.components.MediaGridItem
 import com.example.ui.components.SelectionBatchActionBar
 import com.example.ui.components.ShareOptionsDialog
 import com.example.ui.components.TagAssignBottomSheet
+import com.example.ui.components.atmosphericBackdrop
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,16 +66,22 @@ fun CollectionDetailScreen(
 
     val orderedIds = remember(items) { items.map { it.id } }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .atmosphericBackdrop()
+    ) {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
                 title = {
                     Column {
-                        Text(title, style = MaterialTheme.typography.titleLarge)
+                        Text(title, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             text = "${items.size} item${if (items.size == 1) "" else "s"}",
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -90,7 +99,8 @@ fun CollectionDetailScreen(
                             Icon(Icons.Filled.Label, contentDescription = "Manage tags on items")
                         }
                     }
-                }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = androidx.compose.ui.graphics.Color.Transparent)
             )
 
             if (items.isEmpty()) {
@@ -100,19 +110,20 @@ fun CollectionDetailScreen(
                     subtitle = if (tagIdContext != null) {
                         "Assign this tag to photos or videos to see them here."
                     } else {
-                        "This album has no visible media right now."
-                    }
+                        "This collection has no visible media right now."
+                    },
+                    illustrationRes = com.example.R.drawable.img_empty_gallery_1798808225480
                 )
             } else {
                 val selectionMode = selectedIds.isNotEmpty()
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(settings.gridColumns),
-                    contentPadding = PaddingValues(4.dp, 4.dp, 4.dp, if (selectionMode) 128.dp else 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    contentPadding = PaddingValues(2.dp, 2.dp, 2.dp, if (selectionMode) 128.dp else 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(items, key = { it.id }) { item ->
+                    items(items, key = { it.id }, contentType = { "media" }) { item ->
                         MediaGridItem(
                             item = item,
                             isSelected = item.id in selectedIds,

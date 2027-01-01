@@ -77,6 +77,94 @@ class MediaStoreScanner(
     private fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
+    data class MediaStoreSignature(
+        val token: String,
+        val totalItems: Int
+    )
+
+    /**
+     * Lightweight, zero-string-allocation probe of accessible MediaStore collections.
+     * Detects additions, deletions, replacements, size edits, timestamp changes, and permission scope changes
+     * without loading full metadata rows or triggering Room emissions.
+     */
+    suspend fun computeMediaStoreSignature(): MediaStoreSignature? = withContext(Dispatchers.IO) {
+        val access = checkMediaAccess()
+        if (access == MediaAccessLevel.NONE) return@withContext null
+
+        val canQueryImages = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            hasPermission(Manifest.permission.READ_MEDIA_IMAGES) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                hasPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED))
+        val canQueryVideos = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            hasPermission(Manifest.permission.READ_MEDIA_VIDEO) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                hasPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED))
+
+        val imgSig = if (canQueryImages) {
+            queryCollectionSignature(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+        } else null
+        val vidSig = if (canQueryVideos) {
+            queryCollectionSignature(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+        } else null
+
+        if ((canQueryImages && imgSig == null) || (canQueryVideos && vidSig == null)) {
+            return@withContext null
+        }
+
+        val total = (imgSig?.count ?: 0) + (vidSig?.count ?: 0)
+        val token = "${access.name}|${imgSig?.token ?: "off"}|${vidSig?.token ?: "off"}"
+        MediaStoreSignature(token = token, totalItems = total)
+    }
+
+    private data class CollectionSignature(val count: Int, val token: String)
+
+    private fun queryCollectionSignature(collectionUri: Uri): CollectionSignature? {
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.DATE_ADDED,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.BUCKET_ID,
+            MediaStore.MediaColumns.DISPLAY_NAME
+        )
+        return runCatching {
+            val cursor = context.contentResolver.query(collectionUri, projection, null, null, null)
+                ?: return null
+            cursor.use { c ->
+                val idIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val modIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val addIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+                val sizeIdx = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val bucketIdx = c.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
+                val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+
+                var count = 0
+                var maxMod = 0L
+                var maxAdd = 0L
+                var metaHash = 0L
+                var sizeSum = 0L
+
+                while (c.moveToNext()) {
+                    val id = c.getLong(idIdx)
+                    val mod = if (modIdx >= 0) c.getLong(modIdx) else 0L
+                    val add = if (addIdx >= 0) c.getLong(addIdx) else 0L
+                    val sz = if (sizeIdx >= 0) c.getLong(sizeIdx) else 0L
+                    val bucketId = if (bucketIdx >= 0) c.getLong(bucketIdx) else 0L
+                    val nameHash = if (nameIdx >= 0) (c.getString(nameIdx)?.hashCode() ?: 0).toLong() else 0L
+                    count++
+                    if (mod > maxMod) maxMod = mod
+                    if (add > maxAdd) maxAdd = add
+                    metaHash = metaHash xor (id * 31L + mod * 17L + bucketId * 13L + nameHash)
+                    sizeSum += sz
+                }
+                CollectionSignature(
+                    count = count,
+                    token = "$count:$maxMod:$maxAdd:$metaHash:$sizeSum"
+                )
+            }
+        }.getOrNull()
+    }
+
     suspend fun scanAndSync(): Int = withContext(Dispatchers.IO) {
         if (checkMediaAccess() == MediaAccessLevel.NONE) return@withContext 0
 

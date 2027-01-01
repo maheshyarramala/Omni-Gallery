@@ -22,6 +22,22 @@ val BodyFontFamily = FontFamily(
     Font(R.font.inter, FontWeight.Bold)
 )
 
+val MonoFontFamily = FontFamily(
+    Font(R.font.jetbrains_mono, FontWeight.Normal),
+    Font(R.font.jetbrains_mono, FontWeight.Medium),
+    Font(R.font.jetbrains_mono, FontWeight.SemiBold),
+    Font(R.font.jetbrains_mono, FontWeight.Bold)
+)
+
+val TabularMetaStyle = TextStyle(
+    fontFamily = MonoFontFamily,
+    fontWeight = FontWeight.Medium,
+    fontSize = 11.sp,
+    lineHeight = 14.sp,
+    letterSpacing = 0.2.sp,
+    fontFeatureSettings = "tnum"
+)
+
 val Typography = Typography(
     displaySmall = TextStyle(
         fontFamily = DisplayFontFamily,
