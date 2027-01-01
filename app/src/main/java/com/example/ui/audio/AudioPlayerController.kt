@@ -79,7 +79,7 @@ object AudioPlayerController {
                         title = track?.title ?: "Audio",
                         playing = false,
                         subtitle = track?.artist.orEmpty(),
-                        artUri = track?.albumArtUri
+                        artUri = track?.albumArtUri?.toString()
                     )
                     BackgroundAudioService.updateNotification(ctx)
                 }
@@ -114,7 +114,7 @@ object AudioPlayerController {
                     title = track?.title ?: "Audio",
                     playing = isPlaying,
                     subtitle = track?.artist.orEmpty(),
-                    artUri = track?.albumArtUri
+                    artUri = track?.albumArtUri?.toString()
                 )
                 appContext?.let { BackgroundAudioService.updateNotification(it) }
                 mainHandler.removeCallbacks(positionTicker)
@@ -144,7 +144,7 @@ object AudioPlayerController {
         BackgroundAudioController.attach(
             title = track.title,
             subtitle = track.artist.ifBlank { track.album },
-            artUri = track.albumArtUri,
+            artUri = track.albumArtUri?.toString(),
             playing = true,
             togglePlayPause = { togglePlayPause(ctx) },
             stopPlayback = { stopAndDismiss(ctx) },
@@ -316,7 +316,7 @@ object AudioPlayerController {
                     title = track?.title ?: "Audio",
                     playing = false,
                     subtitle = track?.artist.orEmpty(),
-                    artUri = track?.albumArtUri
+                    artUri = track?.albumArtUri?.toString()
                 )
                 BackgroundAudioService.updateNotification(ctx)
             }
