@@ -141,14 +141,37 @@ class PrivateVaultStorage(
                     out.flush()
                 }
             }
-            if (destFile.exists()) destFile.delete()
-            if (!tempFile.renameTo(destFile)) {
-                tempFile.copyTo(destFile, overwrite = true)
-                tempFile.delete()
+            // Keep the previous encrypted copy until the new ciphertext is fully committed.
+            val backupFile = File(vaultDir, "vault_${mediaId}.bak")
+            backupFile.delete()
+            val hadPreviousFile = destFile.exists()
+            if (hadPreviousFile && !destFile.renameTo(backupFile)) {
+                throw IOException("Unable to preserve the existing vault item")
             }
+
+            val committed = runCatching {
+                if (tempFile.renameTo(destFile)) {
+                    true
+                } else {
+                    tempFile.copyTo(destFile, overwrite = false)
+                    tempFile.delete()
+                    true
+                }
+            }.getOrDefault(false)
+
+            if (!committed) {
+                destFile.delete()
+                if (hadPreviousFile && !backupFile.renameTo(destFile)) {
+                    throw IOException("Unable to restore the previous vault item after encryption failed")
+                }
+                throw IOException("Unable to commit encrypted vault item")
+            }
+            backupFile.delete()
             return destFile.name
         } catch (error: Throwable) {
             tempFile.delete()
+            val backupFile = File(vaultDir, "vault_${mediaId}.bak")
+            if (backupFile.exists() && !destFile.exists()) backupFile.renameTo(destFile)
             throw error
         }
     }
@@ -177,7 +200,12 @@ class PrivateVaultStorage(
                 val bufferedOut = BufferedOutputStream(output, IO_BUFFER_SIZE)
                 while (true) {
                     when (val recordTag = input.readUnsignedByte()) {
-                        TAG_EOF -> break
+                        TAG_EOF -> {
+                            if (input.read() != -1) {
+                                throw SecurityException("Unexpected trailing data after vault end marker")
+                            }
+                            break
+                        }
                         TAG_CHUNK -> {
                             val iv = ByteArray(GCM_IV_LENGTH)
                             input.readFully(iv)
@@ -211,9 +239,26 @@ class PrivateVaultStorage(
     fun decryptToBytes(mediaId: Long, maxBytes: Long = MAX_IN_MEMORY_IMAGE_BYTES): ByteArray? {
         val file = runCatching { encryptedFileFor(mediaId) }.getOrNull() ?: return null
         if (!file.exists()) return null
+        if (maxBytes < 0L) return null
         val out = java.io.ByteArrayOutputStream()
-        val result = decryptToOutputStream(mediaId, out)
-        return result.getOrNull()?.takeIf { it <= maxBytes }?.let { out.toByteArray() }
+        var written = 0L
+        val boundedOutput = object : OutputStream() {
+            override fun write(value: Int) {
+                if (written >= maxBytes) throw IOException("Decrypted image exceeds the in-memory size limit")
+                out.write(value)
+                written++
+            }
+
+            override fun write(buffer: ByteArray, offset: Int, length: Int) {
+                if (length < 0 || written + length > maxBytes) {
+                    throw IOException("Decrypted image exceeds the in-memory size limit")
+                }
+                out.write(buffer, offset, length)
+                written += length
+            }
+        }
+        val result = decryptToOutputStream(mediaId, boundedOutput)
+        return result.getOrNull()?.let { out.toByteArray() }
     }
 
     /**
@@ -258,7 +303,13 @@ class PrivateVaultStorage(
         while (total < buffer.size) {
             val read = input.read(buffer, total, buffer.size - total)
             if (read == -1) break
-            total += read
+            if (read == 0) {
+                val singleByte = input.read()
+                if (singleByte == -1) break
+                buffer[total++] = singleByte.toByte()
+            } else {
+                total += read
+            }
         }
         return total
     }

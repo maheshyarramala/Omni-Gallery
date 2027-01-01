@@ -17,6 +17,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.io.RandomAccessFile
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -58,6 +60,42 @@ class PrivateVaultStorageTest {
         val decrypted = storage.decryptToBytes(42L)
         assertNotNull(decrypted)
         assertArrayEquals(payload, decrypted)
+    }
+
+    @Test
+    fun decryptToBytesEnforcesLimitWhileStreaming() {
+        val payload = ByteArray(96 * 1024) { (it % 239).toByte() }
+        storage.encryptStream(88L, ByteArrayInputStream(payload))
+
+        assertNull(storage.decryptToBytes(88L, maxBytes = payload.size.toLong() - 1L))
+        assertArrayEquals(payload, storage.decryptToBytes(88L, maxBytes = payload.size.toLong()))
+        assertNull(storage.decryptToBytes(88L, maxBytes = -1L))
+    }
+
+    @Test
+    fun failedReplacementKeepsPreviousEncryptedItemReadable() {
+        val original = "original private photo".toByteArray()
+        storage.encryptStream(89L, ByteArrayInputStream(original))
+
+        val failingInput = object : InputStream() {
+            override fun read(): Int = throw IOException("simulated source failure")
+        }
+        try {
+            storage.encryptStream(89L, failingInput)
+        } catch (_: IOException) {
+            // Expected: a failed replacement must not destroy the previous vault file.
+        }
+
+        assertArrayEquals(original, storage.decryptToBytes(89L))
+    }
+
+    @Test
+    fun trailingBytesAfterEndMarkerAreRejected() {
+        storage.encryptStream(90L, ByteArrayInputStream("valid".toByteArray()))
+        storage.encryptedFileFor(90L).appendBytes(byteArrayOf(0x55))
+
+        val result = storage.decryptToOutputStream(90L, ByteArrayOutputStream())
+        assertTrue(result.isFailure)
     }
 
     @Test

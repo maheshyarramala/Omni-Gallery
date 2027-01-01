@@ -24,6 +24,13 @@ jobs:
           distribution: 'temurin'
           cache: 'gradle'
 
+      - name: Determine versioned build number
+        id: version
+        run: |
+          VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+
       # Generate the debug signing identity on the temporary CI runner.
       # Never commit the debug keystore to the repository.
       - name: Generate CI debug keystore
@@ -41,7 +48,7 @@ jobs:
 
       - name: Build versioned Debug APK
         run: |
-          VERSION_NAME="1.0.54"
+          VERSION_NAME="${{ steps.version.outputs.name }}"
           ./gradlew :app:assembleDebug \
             -PappVersionName="$VERSION_NAME" \
             -PappVersionCode="${GITHUB_RUN_NUMBER}" --stacktrace
@@ -50,8 +57,8 @@ jobs:
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: omni-gallery-v1.0.54-debug
-          path: Omni-Gallery-v1.0.54-debug.apk
+          name: omni-gallery-v${{ steps.version.outputs.name }}-debug
+          path: Omni-Gallery-v${{ steps.version.outputs.name }}-debug.apk
           if-no-files-found: error
 
       # Publish only for this explicitly marked commit; ordinary pushes do not release.
@@ -59,14 +66,14 @@ jobs:
         if: github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-prerelease]')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.54
+          tag_name: ${{ steps.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: Omni Gallery v1.0.54 (Testing)
+          name: Omni Gallery ${{ steps.version.outputs.tag }} (Testing)
           body: |
-            Testing pre-release for Omni Gallery v1.0.54.
+            Testing pre-release for Omni Gallery ${{ steps.version.outputs.tag }}.
 
             This is a debug-signed APK for device testing, not a stable production release.
             Private Vault encryption and other security/audit work remain pending.
-          files: Omni-Gallery-v1.0.54-debug.apk
+          files: Omni-Gallery-v${{ steps.version.outputs.name }}-debug.apk
           draft: false
           prerelease: true
