@@ -6,12 +6,14 @@ import android.os.Build
 import android.provider.MediaStore
 import android.graphics.Matrix
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.FilterVintage
 import androidx.compose.material.icons.filled.Flip
@@ -63,9 +66,11 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -93,7 +98,10 @@ import com.example.data.media.EditorTransformState
 import com.example.data.media.NormalizedCropRect
 import com.example.data.media.ImageEditorProcessor
 import com.example.ui.GalleryViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 private enum class EditorTool(val label: String) {
     TRANSFORM("Transform"),
@@ -117,6 +125,7 @@ fun PhotoEditorScreen(
     mediaId: Long,
     viewModel: GalleryViewModel,
     onBack: () -> Unit,
+    onOpenBackgroundRemoval: ((Long) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -132,6 +141,7 @@ fun PhotoEditorScreen(
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isSaving by remember { mutableStateOf(false) }
     var showReplaceConfirmation by remember { mutableStateOf(false) }
+    var showDiscardConfirmation by remember { mutableStateOf(false) }
     var showOriginalPreview by remember { mutableStateOf(false) }
     var activeTool by remember { mutableStateOf(EditorTool.TRANSFORM) }
     var editorState by remember { mutableStateOf(EditorTransformState()) }
@@ -175,6 +185,21 @@ fun PhotoEditorScreen(
     var brushColor by remember { mutableStateOf(DrawPalette[2]) }
     var brushSizeFraction by remember { mutableStateOf(0.015f) }
     val activeStrokePoints = remember { mutableStateListOf<Offset>() }
+    val reusableStrokePath = remember { Path() }
+
+    fun requestExit() {
+        when {
+            showReplaceConfirmation -> showReplaceConfirmation = false
+            showDiscardConfirmation -> showDiscardConfirmation = false
+            isSaving -> viewModel.emitMessage("Saving in progress…")
+            hasUnsavedEdits(editorState) -> showDiscardConfirmation = true
+            else -> onBack()
+        }
+    }
+
+    BackHandler {
+        requestExit()
+    }
 
     fun saveEdited(replaceOriginal: Boolean) {
         if (isSaving) return
@@ -233,40 +258,42 @@ fun PhotoEditorScreen(
         if (editorState.rotationDegrees % 180 == 0) ratio else 1f / ratio
     } ?: 1f
 
-    // Build the same EXIF-corrected rotation/flip transform used by export.
-    // The crop overlay is then measured against the already-transformed preview,
-    // so its normalized coordinates map directly to the exported bitmap.
-    val transformedPreview = remember(
+    val currentEditorState by rememberUpdatedState(editorState)
+    val currentRotatedImageRatio by rememberUpdatedState(rotatedImageRatio)
+    val currentBrushColor by rememberUpdatedState(brushColor)
+    val currentBrushSize by rememberUpdatedState(brushSizeFraction)
+
+    // Build the same EXIF-corrected rotation/flip transform used by export off the main thread.
+    // The crop overlay is measured against the already-transformed preview, so its normalized
+    // coordinates map directly to the exported bitmap.
+    var transformedPreview by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(
         sourceBitmap,
         editorState.rotationDegrees,
         editorState.flipHorizontal,
         editorState.flipVertical
     ) {
-        sourceBitmap?.let { bitmap ->
-            val matrix = Matrix().apply {
-                postRotate(editorState.rotationDegrees.toFloat())
-                postScale(
-                    if (editorState.flipHorizontal) -1f else 1f,
-                    if (editorState.flipVertical) -1f else 1f
-                )
-            }
-            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        val bitmap = sourceBitmap
+        if (bitmap == null) {
+            transformedPreview = null
+            return@LaunchedEffect
         }
-    }
-
-    // Release editor-owned bitmaps when replaced or when the editor leaves composition.
-    // The transformed preview can alias the source bitmap for an identity transform.
-    DisposableEffect(transformedPreview, sourceBitmap) {
-        onDispose {
-            transformedPreview?.let { preview ->
-                if (preview !== sourceBitmap && !preview.isRecycled) preview.recycle()
+        val rot = editorState.rotationDegrees
+        val flipH = editorState.flipHorizontal
+        val flipV = editorState.flipVertical
+        transformedPreview = if (rot == 0 && !flipH && !flipV) {
+            bitmap
+        } else {
+            withContext(Dispatchers.Default) {
+                val matrix = Matrix().apply {
+                    postRotate(rot.toFloat())
+                    postScale(
+                        if (flipH) -1f else 1f,
+                        if (flipV) -1f else 1f
+                    )
+                }
+                Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
             }
-        }
-    }
-    DisposableEffect(sourceBitmap) {
-        val ownedSource = sourceBitmap
-        onDispose {
-            ownedSource?.let { if (!it.isRecycled) it.recycle() }
         }
     }
 
@@ -308,6 +335,29 @@ fun PhotoEditorScreen(
         )
     }
 
+    if (showDiscardConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirmation = false },
+            title = { Text("Discard unsaved edits?") },
+            text = { Text("You have unsaved changes in this photo. Leaving now will discard them.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardConfirmation = false
+                        onBack()
+                    },
+                    modifier = Modifier.testTag("editor_discard_confirm")
+                ) { Text("Discard", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDiscardConfirmation = false },
+                    modifier = Modifier.testTag("editor_discard_cancel")
+                ) { Text("Keep Editing") }
+            }
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -321,7 +371,7 @@ fun PhotoEditorScreen(
                 .statusBarsPadding()
                 .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.testTag("editor_back_button")) {
+            IconButton(onClick = { requestExit() }, modifier = Modifier.testTag("editor_back_button")) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Cancel", tint = Color.White)
             }
             Text(
@@ -386,18 +436,27 @@ fun PhotoEditorScreen(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .aspectRatio(displayRatio.coerceIn(0.4f, 2.5f))
+                        .aspectRatio(displayRatio.coerceIn(0.2f, 5f))
                         .clip(RoundedCornerShape(6.dp))
                         .background(Color.Black)
-                        .pointerInput(activeTool, editorState.cropRect, showOriginalPreview) {
+                        .then(
+                            if (activeTool == EditorTool.TRANSFORM && !showOriginalPreview) {
+                                Modifier.systemGestureExclusion()
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .pointerInput(activeTool, showOriginalPreview) {
                             if (activeTool != EditorTool.TRANSFORM || showOriginalPreview) return@pointerInput
                             var dragMode = "move"
                             detectDragGestures(
                                 onDragStart = { start ->
                                     beginSliderEdit()
-                                    val rect = editorState.cropRect
-                                    val px = start.x / size.width.coerceAtLeast(1).toFloat()
-                                    val py = start.y / size.height.coerceAtLeast(1).toFloat()
+                                    val rect = currentEditorState.cropRect
+                                    val w = size.width.coerceAtLeast(1).toFloat()
+                                    val h = size.height.coerceAtLeast(1).toFloat()
+                                    val px = start.x / w
+                                    val py = start.y / h
                                     val handles = listOf(
                                         "tl" to Offset(rect.left, rect.top),
                                         "tr" to Offset(rect.right, rect.top),
@@ -409,16 +468,17 @@ fun PhotoEditorScreen(
                                         "right" to Offset(rect.right, (rect.top + rect.bottom) / 2f)
                                     )
                                     val nearest = handles.minByOrNull { (_, point) ->
-                                        val dx = (px - point.x) * size.width
-                                        val dy = (py - point.y) * size.height
+                                        val dx = (px - point.x) * w
+                                        val dy = (py - point.y) * h
                                         dx * dx + dy * dy
                                     }
                                     val nearestDistance = nearest?.second?.let { point ->
-                                        val dx = (px - point.x) * size.width
-                                        val dy = (py - point.y) * size.height
+                                        val dx = (px - point.x) * w
+                                        val dy = (py - point.y) * h
                                         dx * dx + dy * dy
                                     } ?: Float.MAX_VALUE
-                                    dragMode = if (nearestDistance <= (48.dp.toPx() * 48.dp.toPx())) {
+                                    val handleRadiusPx = 48.dp.toPx()
+                                    dragMode = if (nearestDistance <= handleRadiusPx * handleRadiusPx) {
                                         nearest?.first ?: "move"
                                     } else if (px in rect.left..rect.right && py in rect.top..rect.bottom) {
                                         "move"
@@ -428,42 +488,37 @@ fun PhotoEditorScreen(
                                 },
                                 onDrag = { change, amount ->
                                     change.consume()
+                                    val state = currentEditorState
                                     val dx = amount.x / size.width.coerceAtLeast(1).toFloat()
                                     val dy = amount.y / size.height.coerceAtLeast(1).toFloat()
-                                    val old = editorState.cropRect
-                                    val min = 0.04f
-                                    val next = when (dragMode) {
-                                        "tl" -> old.copy(left = (old.left + dx).coerceIn(0f, old.right - min), top = (old.top + dy).coerceIn(0f, old.bottom - min))
-                                        "tr" -> old.copy(right = (old.right + dx).coerceIn(old.left + min, 1f), top = (old.top + dy).coerceIn(0f, old.bottom - min))
-                                        "bl" -> old.copy(left = (old.left + dx).coerceIn(0f, old.right - min), bottom = (old.bottom + dy).coerceIn(old.top + min, 1f))
-                                        "br" -> old.copy(right = (old.right + dx).coerceIn(old.left + min, 1f), bottom = (old.bottom + dy).coerceIn(old.top + min, 1f))
-                                        "top" -> old.copy(top = (old.top + dy).coerceIn(0f, old.bottom - min))
-                                        "bottom" -> old.copy(bottom = (old.bottom + dy).coerceIn(old.top + min, 1f))
-                                        "left" -> old.copy(left = (old.left + dx).coerceIn(0f, old.right - min))
-                                        "right" -> old.copy(right = (old.right + dx).coerceIn(old.left + min, 1f))
-                                        else -> {
-                                            val width = old.right - old.left
-                                            val height = old.bottom - old.top
-                                            val left = (old.left + dx).coerceIn(0f, 1f - width)
-                                            val top = (old.top + dy).coerceIn(0f, 1f - height)
-                                            old.copy(left = left, top = top, right = left + width, bottom = top + height)
-                                        }
-                                    }
-                                    previewSliderEdit(editorState.copy(cropRect = next.clamped()))
+                                    val (nextRect, clearPresetRatio) = updateCropRectForDrag(
+                                        old = state.cropRect,
+                                        dragMode = dragMode,
+                                        dx = dx,
+                                        dy = dy,
+                                        targetRatio = state.cropRatio.ratio,
+                                        imageRatio = currentRotatedImageRatio
+                                    )
+                                    previewSliderEdit(
+                                        state.copy(
+                                            cropRect = nextRect,
+                                            cropRatio = if (clearPresetRatio) CropAspectRatio.FREE else state.cropRatio
+                                        )
+                                    )
                                 },
                                 onDragEnd = { finishSliderEdit() },
                                 onDragCancel = { finishSliderEdit() }
                             )
                         }
-                        .pointerInput(activeTool, brushColor, brushSizeFraction, showOriginalPreview) {
+                        .pointerInput(activeTool, showOriginalPreview) {
                             if (activeTool != EditorTool.DRAW || showOriginalPreview) return@pointerInput
                             detectDragGestures(
                                 onDragStart = { start ->
                                     activeStrokePoints.clear()
                                     activeStrokePoints.add(
                                         Offset(
-                                            (start.x / size.width).coerceIn(0f, 1f),
-                                            (start.y / size.height).coerceIn(0f, 1f)
+                                            (start.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f),
+                                            (start.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
                                         )
                                     )
                                 },
@@ -471,8 +526,8 @@ fun PhotoEditorScreen(
                                     change.consume()
                                     activeStrokePoints.add(
                                         Offset(
-                                            (change.position.x / size.width).coerceIn(0f, 1f),
-                                            (change.position.y / size.height).coerceIn(0f, 1f)
+                                            (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f),
+                                            (change.position.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
                                         )
                                     )
                                 },
@@ -480,22 +535,35 @@ fun PhotoEditorScreen(
                                     if (activeStrokePoints.size >= 2) {
                                         val completed = DrawStroke(
                                             points = activeStrokePoints.toList(),
-                                            color = brushColor,
-                                            strokeWidthFraction = brushSizeFraction
+                                            color = currentBrushColor,
+                                            strokeWidthFraction = currentBrushSize
                                         )
-                                        updateEditorState(editorState.copy(strokes = editorState.strokes + completed))
+                                        val state = currentEditorState
+                                        updateEditorState(state.copy(strokes = state.strokes + completed))
                                     }
                                     activeStrokePoints.clear()
-                                }
+                                },
+                                onDragCancel = { activeStrokePoints.clear() }
                             )
                         }
                 ) {
+                    val liveBlurDp = if (
+                        !showOriginalPreview &&
+                        editorState.blur > 0f &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    ) {
+                        (editorState.blur / 100f * 16f).dp
+                    } else {
+                        0.dp
+                    }
                     Image(
                         bitmap = previewBitmap.asImageBitmap(),
                         contentDescription = "Photo preview",
                         contentScale = ContentScale.FillBounds,
                         colorFilter = if (showOriginalPreview) null else composeColorFilter,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(if (liveBlurDp > 0.dp) Modifier.blur(liveBlurDp) else Modifier)
                     )
 
                     Canvas(modifier = Modifier.fillMaxSize()) {
@@ -516,55 +584,57 @@ fun PhotoEditorScreen(
                             )
                         }
 
-                        if (activeTool == EditorTool.TRANSFORM) {
-                            val crop = editorState.cropRect.clamped()
+                        val crop = editorState.cropRect.clamped()
+                        val hasCustomCrop = crop.left > 0.002f || crop.top > 0.002f || crop.right < 0.998f || crop.bottom < 0.998f
+                        if (activeTool == EditorTool.TRANSFORM || hasCustomCrop) {
                             val left = crop.left * size.width
                             val top = crop.top * size.height
                             val right = crop.right * size.width
                             val bottom = crop.bottom * size.height
-                            val shade = Color.Black.copy(alpha = 0.58f)
+                            val shade = Color.Black.copy(alpha = if (activeTool == EditorTool.TRANSFORM) 0.58f else 0.72f)
                             drawRect(shade, Offset.Zero, Size(size.width, top))
                             drawRect(shade, Offset(0f, bottom), Size(size.width, size.height - bottom))
                             drawRect(shade, Offset(0f, top), Size(left, bottom - top))
                             drawRect(shade, Offset(right, top), Size(size.width - right, bottom - top))
                             drawRect(
-                                color = Color.White,
+                                color = if (activeTool == EditorTool.TRANSFORM) Color.White else Color.White.copy(alpha = 0.55f),
                                 topLeft = Offset(left, top),
                                 size = Size(right - left, bottom - top),
-                                style = Stroke(width = 2.dp.toPx())
+                                style = Stroke(width = if (activeTool == EditorTool.TRANSFORM) 2.dp.toPx() else 1.dp.toPx())
                             )
-                            val thirdW = (right - left) / 3f
-                            val thirdH = (bottom - top) / 3f
-                            for (i in 1..2) {
-                                drawLine(Color.White.copy(alpha = 0.55f), Offset(left + thirdW * i, top), Offset(left + thirdW * i, bottom), strokeWidth = 1.dp.toPx())
-                                drawLine(Color.White.copy(alpha = 0.55f), Offset(left, top + thirdH * i), Offset(right, top + thirdH * i), strokeWidth = 1.dp.toPx())
-                            }
-                            listOf(
-                                Offset(left, top), Offset(right, top),
-                                Offset(left, bottom), Offset(right, bottom),
-                                Offset((left + right) / 2f, top),
-                                Offset((left + right) / 2f, bottom),
-                                Offset(left, (top + bottom) / 2f),
-                                Offset(right, (top + bottom) / 2f)
-                            ).forEachIndexed { index, handle ->
-                                val radius = if (index < 4) 9.dp.toPx() else 7.dp.toPx()
-                                drawCircle(Color.Black.copy(alpha = 0.8f), radius = radius + 2.dp.toPx(), center = handle)
-                                drawCircle(Color.White, radius = radius, center = handle)
+                            if (activeTool == EditorTool.TRANSFORM) {
+                                val thirdW = (right - left) / 3f
+                                val thirdH = (bottom - top) / 3f
+                                for (i in 1..2) {
+                                    drawLine(Color.White.copy(alpha = 0.55f), Offset(left + thirdW * i, top), Offset(left + thirdW * i, bottom), strokeWidth = 1.dp.toPx())
+                                    drawLine(Color.White.copy(alpha = 0.55f), Offset(left, top + thirdH * i), Offset(right, top + thirdH * i), strokeWidth = 1.dp.toPx())
+                                }
+                                listOf(
+                                    Offset(left, top), Offset(right, top),
+                                    Offset(left, bottom), Offset(right, bottom),
+                                    Offset((left + right) / 2f, top),
+                                    Offset((left + right) / 2f, bottom),
+                                    Offset(left, (top + bottom) / 2f),
+                                    Offset(right, (top + bottom) / 2f)
+                                ).forEachIndexed { index, handle ->
+                                    val radius = if (index < 4) 9.dp.toPx() else 7.dp.toPx()
+                                    drawCircle(Color.Black.copy(alpha = 0.8f), radius = radius + 2.dp.toPx(), center = handle)
+                                    drawCircle(Color.White, radius = radius, center = handle)
+                                }
                             }
                         }
 
                         allStrokes.forEach { stroke ->
                             if (stroke.points.size >= 2) {
-                                val path = Path().apply {
-                                    val first = stroke.points.first()
-                                    moveTo(first.x * size.width, first.y * size.height)
-                                    for (i in 1 until stroke.points.size) {
-                                        val p = stroke.points[i]
-                                        lineTo(p.x * size.width, p.y * size.height)
-                                    }
+                                reusableStrokePath.reset()
+                                val first = stroke.points.first()
+                                reusableStrokePath.moveTo(first.x * size.width, first.y * size.height)
+                                for (i in 1 until stroke.points.size) {
+                                    val p = stroke.points[i]
+                                    reusableStrokePath.lineTo(p.x * size.width, p.y * size.height)
                                 }
                                 drawPath(
-                                    path = path,
+                                    path = reusableStrokePath,
                                     color = stroke.color,
                                     style = Stroke(
                                         width = (stroke.strokeWidthFraction * minDim).coerceAtLeast(3f),
@@ -601,20 +671,49 @@ fun PhotoEditorScreen(
                             FilterChip(
                                 selected = false,
                                 onClick = {
-                                    updateEditorState(editorState.copy(rotationDegrees = (editorState.rotationDegrees + 90) % 360))
+                                    val delta = if (editorState.flipHorizontal xor editorState.flipVertical) 270 else 90
+                                    val nextRatio = if (editorState.cropRatio == CropAspectRatio.SQUARE) {
+                                        CropAspectRatio.SQUARE
+                                    } else {
+                                        CropAspectRatio.FREE
+                                    }
+                                    updateEditorState(
+                                        editorState.copy(
+                                            rotationDegrees = (editorState.rotationDegrees + delta) % 360,
+                                            cropRatio = nextRatio,
+                                            cropRect = rotateCropRect90Cw(editorState.cropRect),
+                                            strokes = editorState.strokes.map(::transformStrokeForRotation90Cw)
+                                        )
+                                    )
                                 },
                                 label = { Text("Rotate 90°") },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp)) }
                             )
                             FilterChip(
                                 selected = editorState.flipHorizontal,
-                                onClick = { updateEditorState(editorState.copy(flipHorizontal = !editorState.flipHorizontal)) },
+                                onClick = {
+                                    updateEditorState(
+                                        editorState.copy(
+                                            flipHorizontal = !editorState.flipHorizontal,
+                                            cropRect = flipCropRectHorizontal(editorState.cropRect),
+                                            strokes = editorState.strokes.map(::transformStrokeForFlipH)
+                                        )
+                                    )
+                                },
                                 label = { Text("Flip H") },
                                 leadingIcon = { Icon(Icons.Filled.Flip, contentDescription = null, modifier = Modifier.size(16.dp)) }
                             )
                             FilterChip(
                                 selected = editorState.flipVertical,
-                                onClick = { updateEditorState(editorState.copy(flipVertical = !editorState.flipVertical)) },
+                                onClick = {
+                                    updateEditorState(
+                                        editorState.copy(
+                                            flipVertical = !editorState.flipVertical,
+                                            cropRect = flipCropRectVertical(editorState.cropRect),
+                                            strokes = editorState.strokes.map(::transformStrokeForFlipV)
+                                        )
+                                    )
+                                },
                                 label = { Text("Flip V") }
                             )
                         }
@@ -687,6 +786,19 @@ fun PhotoEditorScreen(
                             beginSliderEdit()
                             previewSliderEdit(editorState.copy(sharpen = it))
                         }, onChangeFinished = { finishSliderEdit() })
+                        if (editorState.blur > 0f && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                            Text(
+                                text = "Blur preview requires Android 12+; applied when saving.",
+                                color = Color.LightGray,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        } else if (editorState.sharpen > 0f) {
+                            Text(
+                                text = "Sharpen is rendered at full resolution when saving.",
+                                color = Color.LightGray,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
                     }
 
                     EditorTool.FILTERS -> {
@@ -790,11 +902,38 @@ fun PhotoEditorScreen(
                             )
                         }
                     }
+                    if (onOpenBackgroundRemoval != null) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onOpenBackgroundRemoval(mediaId) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("editor_tab_cutout")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ContentCut,
+                                contentDescription = "Remove background",
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "Cutout",
+                                color = Color.White.copy(alpha = 0.85f),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
+
+internal fun hasUnsavedEdits(
+    state: EditorTransformState,
+    baseline: EditorTransformState = EditorTransformState()
+): Boolean = state != baseline
 
 internal fun cropRectForRatio(targetRatio: Float?, imageRatio: Float): NormalizedCropRect {
     if (targetRatio == null || imageRatio <= 0f) return NormalizedCropRect()
@@ -807,6 +946,132 @@ internal fun cropRectForRatio(targetRatio: Float?, imageRatio: Float): Normalize
         val top = (1f - height) / 2f
         NormalizedCropRect(0f, top, 1f, top + height)
     }
+}
+
+internal fun rotateCropRect90Cw(rect: NormalizedCropRect): NormalizedCropRect {
+    val safe = rect.clamped()
+    return NormalizedCropRect(
+        left = 1f - safe.bottom,
+        top = safe.left,
+        right = 1f - safe.top,
+        bottom = safe.right
+    ).clamped()
+}
+
+internal fun flipCropRectHorizontal(rect: NormalizedCropRect): NormalizedCropRect {
+    val safe = rect.clamped()
+    return NormalizedCropRect(
+        left = 1f - safe.right,
+        top = safe.top,
+        right = 1f - safe.left,
+        bottom = safe.bottom
+    ).clamped()
+}
+
+internal fun flipCropRectVertical(rect: NormalizedCropRect): NormalizedCropRect {
+    val safe = rect.clamped()
+    return NormalizedCropRect(
+        left = safe.left,
+        top = 1f - safe.bottom,
+        right = safe.right,
+        bottom = 1f - safe.top
+    ).clamped()
+}
+
+internal fun transformStrokeForRotation90Cw(stroke: DrawStroke): DrawStroke = stroke.copy(
+    points = stroke.points.map { Offset(1f - it.y, it.x) }
+)
+
+internal fun transformStrokeForFlipH(stroke: DrawStroke): DrawStroke = stroke.copy(
+    points = stroke.points.map { Offset(1f - it.x, it.y) }
+)
+
+internal fun transformStrokeForFlipV(stroke: DrawStroke): DrawStroke = stroke.copy(
+    points = stroke.points.map { Offset(it.x, 1f - it.y) }
+)
+
+/**
+ * Computes the next crop rect for a drag gesture.
+ * Returns Pair(updatedRect, shouldSwitchToFreeRatio).
+ */
+internal fun updateCropRectForDrag(
+    old: NormalizedCropRect,
+    dragMode: String,
+    dx: Float,
+    dy: Float,
+    targetRatio: Float?,
+    imageRatio: Float,
+    minSize: Float = 0.04f
+): Pair<NormalizedCropRect, Boolean> {
+    if (dragMode == "move") {
+        val width = old.right - old.left
+        val height = old.bottom - old.top
+        val left = (old.left + dx).coerceIn(0f, (1f - width).coerceAtLeast(0f))
+        val top = (old.top + dy).coerceIn(0f, (1f - height).coerceAtLeast(0f))
+        return NormalizedCropRect(left, top, left + width, top + height).clamped(minSize) to false
+    }
+
+    val isCorner = dragMode == "tl" || dragMode == "tr" || dragMode == "bl" || dragMode == "br"
+    if (isCorner && targetRatio != null && targetRatio > 0f && imageRatio > 0f) {
+        // In normalized image coordinates: nw / nh = targetRatio / imageRatio
+        val k = targetRatio / imageRatio
+        val anchorX = if (dragMode == "tl" || dragMode == "bl") old.right else old.left
+        val anchorY = if (dragMode == "tl" || dragMode == "tr") old.bottom else old.top
+        val movedX = if (dragMode == "tl" || dragMode == "bl") old.left + dx else old.right + dx
+        val movedY = if (dragMode == "tl" || dragMode == "tr") old.top + dy else old.bottom + dy
+
+        val maxNw = if (dragMode == "tl" || dragMode == "bl") anchorX else 1f - anchorX
+        val maxNh = if (dragMode == "tl" || dragMode == "tr") anchorY else 1f - anchorY
+
+        val rawNw = abs(movedX - anchorX).coerceAtLeast(minSize)
+        val rawNh = abs(movedY - anchorY).coerceAtLeast(minSize)
+
+        var nw: Float
+        var nh: Float
+        if (abs(dx) >= abs(dy)) {
+            nw = rawNw
+            nh = nw / k
+        } else {
+            nh = rawNh
+            nw = nh * k
+        }
+
+        if (nw > maxNw) {
+            nw = maxNw
+            nh = nw / k
+        }
+        if (nh > maxNh) {
+            nh = maxNh
+            nw = nh * k
+        }
+        if (nw < minSize) {
+            nw = minSize.coerceAtMost(maxNw)
+            nh = (nw / k).coerceAtMost(maxNh)
+        }
+        if (nh < minSize) {
+            nh = minSize.coerceAtMost(maxNh)
+            nw = (nh * k).coerceAtMost(maxNw)
+        }
+
+        val left = if (dragMode == "tl" || dragMode == "bl") anchorX - nw else anchorX
+        val right = if (dragMode == "tl" || dragMode == "bl") anchorX else anchorX + nw
+        val top = if (dragMode == "tl" || dragMode == "tr") anchorY - nh else anchorY
+        val bottom = if (dragMode == "tl" || dragMode == "tr") anchorY else anchorY + nh
+        return NormalizedCropRect(left, top, right, bottom).clamped(minSize) to false
+    }
+
+    val freeNext = when (dragMode) {
+        "tl" -> old.copy(left = (old.left + dx).coerceIn(0f, old.right - minSize), top = (old.top + dy).coerceIn(0f, old.bottom - minSize))
+        "tr" -> old.copy(right = (old.right + dx).coerceIn(old.left + minSize, 1f), top = (old.top + dy).coerceIn(0f, old.bottom - minSize))
+        "bl" -> old.copy(left = (old.left + dx).coerceIn(0f, old.right - minSize), bottom = (old.bottom + dy).coerceIn(old.top + minSize, 1f))
+        "br" -> old.copy(right = (old.right + dx).coerceIn(old.left + minSize, 1f), bottom = (old.bottom + dy).coerceIn(old.top + minSize, 1f))
+        "top" -> old.copy(top = (old.top + dy).coerceIn(0f, old.bottom - minSize))
+        "bottom" -> old.copy(bottom = (old.bottom + dy).coerceIn(old.top + minSize, 1f))
+        "left" -> old.copy(left = (old.left + dx).coerceIn(0f, old.right - minSize))
+        "right" -> old.copy(right = (old.right + dx).coerceIn(old.left + minSize, 1f))
+        else -> old
+    }
+    return freeNext.clamped(minSize) to (targetRatio != null)
 }
 
 @Composable

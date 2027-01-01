@@ -142,71 +142,91 @@ internal fun applyBlurAndSharpen(source: Bitmap, blur: Float, sharpen: Float): B
     val sourceRow = IntArray(width)
     val outputRow = IntArray(width)
     val radius = (1 + (blurAmount * 9f).toInt()).coerceIn(1, 10)
+    val window = radius * 2 + 1
 
     fun channel(pixel: Int, shift: Int) = (pixel ushr shift) and 0xff
 
-    // Horizontal pass: read one source row at a time.
+    // O(W * H) sliding-window horizontal pass (independent of radius).
     for (y in 0 until height) {
         source.getPixels(sourceRow, 0, width, 0, y, width, 1)
         val rowOffset = y * width
+        var sumA = 0
+        var sumR = 0
+        var sumG = 0
+        var sumB = 0
+        for (dx in -radius..radius) {
+            val pixel = sourceRow[dx.coerceIn(0, width - 1)]
+            sumA += channel(pixel, 24)
+            sumR += channel(pixel, 16)
+            sumG += channel(pixel, 8)
+            sumB += channel(pixel, 0)
+        }
         for (x in 0 until width) {
-            var a = 0
-            var r = 0
-            var g = 0
-            var b = 0
-            var samples = 0
-            for (dx in -radius..radius) {
-                val pixel = sourceRow[(x + dx).coerceIn(0, width - 1)]
-                a += channel(pixel, 24)
-                r += channel(pixel, 16)
-                g += channel(pixel, 8)
-                b += channel(pixel, 0)
-                samples++
-            }
             horizontal[rowOffset + x] =
-                ((a / samples) shl 24) or ((r / samples) shl 16) or
-                ((g / samples) shl 8) or (b / samples)
+                ((sumA / window) shl 24) or ((sumR / window) shl 16) or
+                ((sumG / window) shl 8) or (sumB / window)
+            if (x + 1 < width) {
+                val outPixel = sourceRow[(x - radius).coerceIn(0, width - 1)]
+                val inPixel = sourceRow[(x + radius + 1).coerceIn(0, width - 1)]
+                sumA += channel(inPixel, 24) - channel(outPixel, 24)
+                sumR += channel(inPixel, 16) - channel(outPixel, 16)
+                sumG += channel(inPixel, 8) - channel(outPixel, 8)
+                sumB += channel(inPixel, 0) - channel(outPixel, 0)
+            }
         }
     }
 
     val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     try {
-        // Vertical pass and final blend. Read original rows directly from the
-        // source bitmap, so no second full-frame source/output array is needed.
+        // O(W * H) sliding-window vertical pass using column running sums so we keep
+        // only a single full-frame buffer in memory (alpha channel is preserved directly).
+        val colSumR = IntArray(width)
+        val colSumG = IntArray(width)
+        val colSumB = IntArray(width)
+
+        for (dy in -radius..radius) {
+            val sy = dy.coerceIn(0, height - 1)
+            val rowOffset = sy * width
+            for (x in 0 until width) {
+                val pixel = horizontal[rowOffset + x]
+                colSumR[x] += channel(pixel, 16)
+                colSumG[x] += channel(pixel, 8)
+                colSumB[x] += channel(pixel, 0)
+            }
+        }
+
+        fun mix(base: Int, blurred: Int): Int {
+            val b = base.toFloat()
+            val value = b * (1f - blurAmount) +
+                blurred * blurAmount + (b - blurred) * sharpenAmount
+            return value.toInt().coerceIn(0, 255)
+        }
+
         for (y in 0 until height) {
             source.getPixels(sourceRow, 0, width, 0, y, width, 1)
             for (x in 0 until width) {
-                var a = 0
-                var r = 0
-                var g = 0
-                var b = 0
-                var samples = 0
-                for (dy in -radius..radius) {
-                    val sy = (y + dy).coerceIn(0, height - 1)
-                    val pixel = horizontal[sy * width + x]
-                    a += channel(pixel, 24)
-                    r += channel(pixel, 16)
-                    g += channel(pixel, 8)
-                    b += channel(pixel, 0)
-                    samples++
-                }
-
                 val original = sourceRow[x]
-                val blurredR = r / samples
-                val blurredG = g / samples
-                val blurredB = b / samples
-                fun mix(shift: Int, blurred: Int): Int {
-                    val base = channel(original, shift).toFloat()
-                    val value = base * (1f - blurAmount) +
-                        blurred * blurAmount + (base - blurred) * sharpenAmount
-                    return value.toInt().coerceIn(0, 255)
-                }
+                val blurredR = colSumR[x] / window
+                val blurredG = colSumG[x] / window
+                val blurredB = colSumB[x] / window
                 outputRow[x] = (channel(original, 24) shl 24) or
-                    (mix(16, blurredR) shl 16) or
-                    (mix(8, blurredG) shl 8) or
-                    mix(0, blurredB)
+                    (mix(channel(original, 16), blurredR) shl 16) or
+                    (mix(channel(original, 8), blurredG) shl 8) or
+                    mix(channel(original, 0), blurredB)
             }
             output.setPixels(outputRow, 0, width, 0, y, width, 1)
+
+            if (y + 1 < height) {
+                val outRowOffset = (y - radius).coerceIn(0, height - 1) * width
+                val inRowOffset = (y + radius + 1).coerceIn(0, height - 1) * width
+                for (x in 0 until width) {
+                    val outPixel = horizontal[outRowOffset + x]
+                    val inPixel = horizontal[inRowOffset + x]
+                    colSumR[x] += channel(inPixel, 16) - channel(outPixel, 16)
+                    colSumG[x] += channel(inPixel, 8) - channel(outPixel, 8)
+                    colSumB[x] += channel(inPixel, 0) - channel(outPixel, 0)
+                }
+            }
         }
         return output
     } catch (error: Throwable) {

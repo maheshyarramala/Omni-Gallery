@@ -113,8 +113,13 @@ class MediaStoreScanner(
             )
         } else false
 
+        // Never overwrite locked/vaulted rows whose content_uri points to omni-vault://
+        // (especially while Android 11+ delete consent is pending or if the user kept the original).
+        val hiddenIds = mediaDao.getAllHiddenMediaIds().toHashSet()
+        val toUpsert = if (hiddenIds.isEmpty()) scanned else scanned.filterNot { it.id in hiddenIds }
+
         // Upsert in chunks for 50,000+ photo libraries without exhausting memory/SQLite limits
-        scanned.chunked(500).forEach { chunk ->
+        toUpsert.chunked(500).forEach { chunk ->
             mediaDao.upsertAll(chunk)
         }
         if (albumsMap.isNotEmpty()) {

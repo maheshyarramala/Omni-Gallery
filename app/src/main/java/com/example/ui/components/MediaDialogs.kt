@@ -495,8 +495,19 @@ fun MediaDetailsBottomSheet(
                 "Resolution & Size",
                 "$dim  •  ${formatFileSize(item.sizeBytes)}  •  ${item.mimeType}"
             )
-            if (item.isVideo && item.durationMs > 0L) {
-                DetailRow(Icons.Outlined.Info, "Duration", formatDuration(item.durationMs))
+            if (item.isVideo) {
+                if (item.durationMs > 0L) {
+                    DetailRow(Icons.Outlined.Info, "Duration", formatDuration(item.durationMs))
+                }
+                val streamDetails = listOfNotNull(
+                    exif.videoCodec,
+                    exif.videoFrameRate,
+                    exif.videoBitrate,
+                    exif.orientation
+                ).joinToString("  •  ")
+                if (streamDetails.isNotBlank()) {
+                    DetailRow(Icons.Outlined.Info, "Video Stream", streamDetails)
+                }
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))

@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -44,10 +45,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import android.net.Uri
+import coil.imageLoader
+import coil.request.ImageRequest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,12 +74,14 @@ import com.example.ui.components.AlbumPickerBottomSheet
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.FilterBottomSheet
+import com.example.ui.components.GalleryFastScroller
 import com.example.ui.components.MediaGridItem
 import com.example.ui.components.PartialAccessBanner
 import com.example.ui.components.PermissionGateCard
 import com.example.ui.components.SelectionBatchActionBar
 import com.example.ui.components.ShareOptionsDialog
 import com.example.ui.components.TagAssignBottomSheet
+import com.example.ui.components.formatFastScrollDateLabel
 import com.example.ui.theme.parseHexColor
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -111,10 +120,69 @@ fun PhotosScreen(
         ThumbnailSize.LARGE -> 540
     }
 
-    val grouped = remember(items, settings.groupByDate) {
-        if (settings.groupByDate) GalleryViewModel.groupItemsByDate(items) else emptyList()
-    }
+    val grouped by viewModel.mainGalleryGrouped.collectAsStateWithLifecycle()
     val orderedIds = remember(items) { items.map { it.id } }
+    val gridState = rememberLazyGridState()
+
+    // Flat timestamp + media index arrays aligned to LazyVerticalGrid positions (including date headers)
+    // for O(1) fast-scroll date bubble lookups and exact thumbnail prefetching.
+    val (gridTimestamps, gridMediaIndices) = remember(items, grouped, settings.groupByDate) {
+        if (settings.groupByDate && grouped.isNotEmpty()) {
+            val total = grouped.sumOf { 1 + it.items.size }
+            val timestamps = LongArray(total)
+            val mediaIndices = IntArray(total) { -1 }
+            val idToItemIndex = HashMap<Long, Int>(items.size)
+            items.forEachIndexed { idx, item -> idToItemIndex[item.id] = idx }
+            var pos = 0
+            for (group in grouped) {
+                timestamps[pos] = group.items.firstOrNull()?.dateTaken ?: 0L
+                mediaIndices[pos] = -1
+                pos++
+                for (item in group.items) {
+                    timestamps[pos] = item.dateTaken
+                    mediaIndices[pos] = idToItemIndex[item.id] ?: -1
+                    pos++
+                }
+            }
+            timestamps to mediaIndices
+        } else {
+            val timestamps = LongArray(items.size) { idx -> items[idx].dateTaken }
+            val mediaIndices = IntArray(items.size) { idx -> idx }
+            timestamps to mediaIndices
+        }
+    }
+
+    // Lightweight Coil thumbnail prefetching ahead of the visible viewport for smooth fast scrolling.
+    LaunchedEffect(gridState, items, gridMediaIndices, thumbPx) {
+        if (items.isEmpty() || gridMediaIndices.isEmpty()) return@LaunchedEffect
+        val imageLoader = context.imageLoader
+        var lastPrefetchedEnd = -1
+        snapshotFlow {
+            gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+        }
+            .distinctUntilChanged()
+            .collect { lastVisible ->
+                if (lastVisible < 0) return@collect
+                val start = (lastVisible + 1).coerceAtLeast(lastPrefetchedEnd + 1)
+                val end = (lastVisible + 18).coerceAtMost(gridMediaIndices.lastIndex)
+                if (start <= end) {
+                    for (gridIdx in start..end) {
+                        val itemIdx = gridMediaIndices[gridIdx]
+                        if (itemIdx !in items.indices) continue
+                        val candidate = items[itemIdx]
+                        if (!candidate.isVaultEncrypted) {
+                            imageLoader.enqueue(
+                                ImageRequest.Builder(context)
+                                    .data(Uri.parse(candidate.contentUri))
+                                    .size(thumbPx)
+                                    .build()
+                            )
+                        }
+                    }
+                    lastPrefetchedEnd = end
+                }
+            }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -305,34 +373,51 @@ fun PhotosScreen(
                 )
             } else {
                 val selectionMode = selectedIds.isNotEmpty()
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(settings.gridColumns),
-                    contentPadding = PaddingValues(
-                        start = 4.dp,
-                        end = 4.dp,
-                        top = 4.dp,
-                        bottom = if (selectionMode) 128.dp else 16.dp
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("photos_grid")
-                ) {
-                    if (settings.groupByDate) {
-                        grouped.forEach { group ->
-                            item(
-                                key = "header_${group.header}",
-                                span = { GridItemSpan(maxLineSpan) }
-                            ) {
-                                Text(
-                                    text = group.header,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
-                                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Fixed(settings.gridColumns),
+                        contentPadding = PaddingValues(
+                            start = 4.dp,
+                            end = 4.dp,
+                            top = 4.dp,
+                            bottom = if (selectionMode) 128.dp else 16.dp
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("photos_grid")
+                    ) {
+                        if (settings.groupByDate) {
+                            grouped.forEach { group ->
+                                item(
+                                    key = "header_${group.header}",
+                                    span = { GridItemSpan(maxLineSpan) }
+                                ) {
+                                    Text(
+                                        text = group.header,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                                    )
+                                }
+                                items(group.items, key = { it.id }) { item ->
+                                    MediaGridItem(
+                                        item = item,
+                                        isSelected = item.id in selectedIds,
+                                        selectionMode = selectionMode,
+                                        thumbPixelSize = thumbPx,
+                                        onClick = {
+                                            if (selectionMode) viewModel.toggleSelection(item.id)
+                                            else onOpenMedia(item, orderedIds)
+                                        },
+                                        onLongClick = { viewModel.toggleSelection(item.id) }
+                                    )
+                                }
                             }
-                            items(group.items, key = { it.id }) { item ->
+                        } else {
+                            items(items, key = { it.id }) { item ->
                                 MediaGridItem(
                                     item = item,
                                     isSelected = item.id in selectedIds,
@@ -346,21 +431,16 @@ fun PhotosScreen(
                                 )
                             }
                         }
-                    } else {
-                        items(items, key = { it.id }) { item ->
-                            MediaGridItem(
-                                item = item,
-                                isSelected = item.id in selectedIds,
-                                selectionMode = selectionMode,
-                                thumbPixelSize = thumbPx,
-                                onClick = {
-                                    if (selectionMode) viewModel.toggleSelection(item.id)
-                                    else onOpenMedia(item, orderedIds)
-                                },
-                                onLongClick = { viewModel.toggleSelection(item.id) }
-                            )
-                        }
                     }
+
+                    GalleryFastScroller(
+                        gridState = gridState,
+                        totalItems = gridTimestamps.size,
+                        labelForIndex = { idx ->
+                            val ts = gridTimestamps.getOrElse(idx) { 0L }
+                            formatFastScrollDateLabel(ts)
+                        }
+                    )
                 }
             }
         }

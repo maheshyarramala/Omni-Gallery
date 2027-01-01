@@ -22,9 +22,12 @@ import com.example.data.model.TagChipInfo
 import com.example.data.model.TagMatchMode
 import com.example.data.model.TagPalette
 import com.example.data.prefs.SettingsDataStore
+import com.example.security.PrivateVaultStorage
+import android.content.IntentSender
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -35,7 +38,8 @@ import java.util.Locale
 class GalleryRepository(
     context: Context,
     private val db: GalleryDatabase,
-    val settingsDataStore: SettingsDataStore
+    val settingsDataStore: SettingsDataStore,
+    val vaultStorage: PrivateVaultStorage = PrivateVaultStorage(context)
 ) {
     private val mediaDao = db.mediaDao()
     private val tagDao = db.tagDao()
@@ -258,8 +262,9 @@ class GalleryRepository(
         items: List<PhotoMetadataEntity>,
         targetAlbum: AlbumEntity,
         isCopy: Boolean
-    ): Result<Int> = withContext(Dispatchers.IO) {
+    ): Result<MoveCopyOperationResult> = withContext(Dispatchers.IO) {
         var successCount = 0
+        val originalsNeedingConsent = mutableListOf<PhotoMetadataEntity>()
         for (item in items) {
             if (targetAlbum.isCustomAlbum && !isCopy) {
                 // Virtual album organization keeps original file & preserves all tags
@@ -275,24 +280,41 @@ class GalleryRepository(
                 val copyResult = fileOps.copyMediaToAlbum(item, targetAlbum.name)
                 if (copyResult.isSuccess) {
                     val newEntity = copyResult.getOrThrow()
-                    mediaDao.upsert(newEntity)
+                    db.withTransaction {
+                        mediaDao.upsert(newEntity)
+                        if (!isCopy) {
+                            val existingTags = tagDao.getTagIdsForMedia(item.id)
+                            if (existingTags.isNotEmpty()) {
+                                tagDao.assignTagsToMediaBatch(listOf(newEntity.id), existingTags)
+                            }
+                            if (mediaDao.isFavorite(item.id)) {
+                                mediaDao.insertFavorite(FavoriteEntity(newEntity.id))
+                            }
+                        }
+                    }
                     if (!isCopy) {
-                        // Preserve tags when moving
-                        val existingTags = tagDao.getTagIdsForMedia(item.id)
-                        if (existingTags.isNotEmpty()) {
-                            tagDao.assignTagsToMediaBatch(listOf(newEntity.id), existingTags)
+                        val deletedDirectly = fileOps.deleteFromMediaStore(item)
+                        if (deletedDirectly) {
+                            removeMediaRecordsFromDb(listOf(item.id), removeFromBin = true)
+                        } else {
+                            // Keep old DB row until user approves Android 11+ delete consent.
+                            originalsNeedingConsent.add(item)
                         }
-                        if (mediaDao.isFavorite(item.id)) {
-                            mediaDao.insertFavorite(FavoriteEntity(newEntity.id))
-                        }
-                        fileOps.deleteFromMediaStore(item)
-                        mediaDao.deleteByIds(listOf(item.id))
                     }
                     successCount++
                 }
             }
         }
-        Result.success(successCount)
+        val deleteSender = if (originalsNeedingConsent.isNotEmpty()) {
+            fileOps.createDeleteRequestSender(originalsNeedingConsent)
+        } else null
+        Result.success(
+            MoveCopyOperationResult(
+                processedCount = successCount,
+                pendingDeleteIds = originalsNeedingConsent.map { it.id },
+                deleteOriginalSender = deleteSender
+            )
+        )
     }
 
     suspend fun moveToRecycleBin(items: List<PhotoMetadataEntity>) = withContext(Dispatchers.IO) {
@@ -318,43 +340,269 @@ class GalleryRepository(
         mediaDao.deleteRecycleBinItems(mediaIds)
     }
 
-    suspend fun permanentlyDelete(items: List<RecycleBinEntity>) = withContext(Dispatchers.IO) {
-        val ids = items.map { it.mediaId }
-        for (entry in items) {
-            val media = mediaDao.getMediaById(entry.mediaId)
-            if (media != null) {
-                fileOps.deleteFromMediaStore(media)
+    suspend fun permanentlyDelete(items: List<RecycleBinEntity>): DeleteOperationResult =
+        withContext(Dispatchers.IO) {
+            val deletedIds = ArrayList<Long>(items.size)
+            val needsConsent = mutableListOf<PhotoMetadataEntity>()
+            for (entry in items) {
+                val media = mediaDao.getMediaById(entry.mediaId)
+                val isVault = (media != null && PrivateVaultStorage.isVaultUri(media.contentUri)) ||
+                    PrivateVaultStorage.isVaultUri(entry.originalUri)
+                if (media == null || isVault || media.isLocalImport) {
+                    vaultStorage.deleteEncryptedFile(entry.mediaId)
+                    deletedIds.add(entry.mediaId)
+                } else {
+                    val deletedDirectly = fileOps.deleteFromMediaStore(media)
+                    if (deletedDirectly) {
+                        vaultStorage.deleteEncryptedFile(entry.mediaId)
+                        deletedIds.add(entry.mediaId)
+                    } else {
+                        needsConsent.add(media)
+                    }
+                }
+            }
+            if (deletedIds.isNotEmpty()) {
+                removeMediaRecordsFromDb(deletedIds, removeFromBin = true)
+            }
+            val deleteSender = if (needsConsent.isNotEmpty()) {
+                fileOps.createDeleteRequestSender(needsConsent)
+            } else null
+            DeleteOperationResult(
+                deletedCount = deletedIds.size,
+                pendingDeleteIds = needsConsent.map { it.id },
+                deleteOriginalSender = deleteSender
+            )
+        }
+
+    suspend fun permanentlyDeleteMediaDirectly(items: List<PhotoMetadataEntity>): DeleteOperationResult =
+        withContext(Dispatchers.IO) {
+            val deletedIds = ArrayList<Long>(items.size)
+            val needsConsent = mutableListOf<PhotoMetadataEntity>()
+            for (item in items) {
+                if (PrivateVaultStorage.isVaultUri(item.contentUri) || item.isLocalImport) {
+                    vaultStorage.deleteEncryptedFile(item.id)
+                    deletedIds.add(item.id)
+                } else {
+                    val deletedDirectly = fileOps.deleteFromMediaStore(item)
+                    if (deletedDirectly) {
+                        vaultStorage.deleteEncryptedFile(item.id)
+                        deletedIds.add(item.id)
+                    } else {
+                        needsConsent.add(item)
+                    }
+                }
+            }
+            if (deletedIds.isNotEmpty()) {
+                removeMediaRecordsFromDb(deletedIds, removeFromBin = false)
+            }
+            val deleteSender = if (needsConsent.isNotEmpty()) {
+                fileOps.createDeleteRequestSender(needsConsent)
+            } else null
+            DeleteOperationResult(
+                deletedCount = deletedIds.size,
+                pendingDeleteIds = needsConsent.map { it.id },
+                deleteOriginalSender = deleteSender
+            )
+        }
+
+    suspend fun finalizePendingDelete(mediaIds: List<Long>, removeFromBin: Boolean) =
+        withContext(Dispatchers.IO) {
+            if (mediaIds.isEmpty()) return@withContext
+            mediaIds.forEach { vaultStorage.deleteEncryptedFile(it) }
+            removeMediaRecordsFromDb(mediaIds, removeFromBin = removeFromBin)
+        }
+
+    private suspend fun removeMediaRecordsFromDb(ids: List<Long>, removeFromBin: Boolean) {
+        if (ids.isEmpty()) return
+        db.withTransaction {
+            ids.chunked(400).forEach { chunk ->
+                if (removeFromBin) {
+                    mediaDao.deleteRecycleBinItems(chunk)
+                }
+                mediaDao.deleteByIds(chunk)
+                tagDao.deleteAllTagsForMediaIds(chunk)
+                mediaDao.deleteFavorites(chunk)
+                mediaDao.removeHiddenMedia(chunk)
             }
         }
-        mediaDao.deleteRecycleBinItems(ids)
-        mediaDao.deleteByIds(ids)
-        tagDao.deleteAllTagsForMediaIds(ids)
-        mediaDao.deleteFavorites(ids)
-        mediaDao.removeHiddenMedia(ids)
     }
 
-    suspend fun permanentlyDeleteMediaDirectly(items: List<PhotoMetadataEntity>) = withContext(Dispatchers.IO) {
-        val ids = items.map { it.id }
-        items.forEach { fileOps.deleteFromMediaStore(it) }
-        mediaDao.deleteByIds(ids)
-        tagDao.deleteAllTagsForMediaIds(ids)
-        mediaDao.deleteFavorites(ids)
-        mediaDao.removeHiddenMedia(ids)
-    }
-
-    suspend fun emptyRecycleBin(allItems: List<RecycleBinEntity>) = permanentlyDelete(allItems)
+    suspend fun emptyRecycleBin(allItems: List<RecycleBinEntity>): DeleteOperationResult =
+        permanentlyDelete(allItems)
 
     // ---- Private Vault & Album Management ----
 
-    suspend fun setMediaPrivate(mediaIds: List<Long>, isPrivate: Boolean) = withContext(Dispatchers.IO) {
+    /**
+     * Encrypts files into app-private AES-256-GCM storage when locking, or decrypts and
+     * restores them back to MediaStore when unlocking (remapping tags/favorites to the new
+     * MediaStore ID atomically so no duplicate rows appear on rescan).
+     *
+     * Returns an optional [IntentSender] on Android 11+ when the OS requires user
+     * confirmation to delete the original unencrypted file from shared storage.
+     */
+    suspend fun setMediaPrivate(
+        mediaIds: List<Long>,
+        isPrivate: Boolean
+    ): VaultOperationResult = withContext(Dispatchers.IO) {
         if (isPrivate) {
-            mediaDao.insertHiddenMedia(
-                mediaIds.map { HiddenMediaEntity(it, reason = HiddenMediaEntity.REASON_PRIVATE) }
+            val existingHidden = mediaDao.getHiddenMediaByIds(mediaIds).associateBy { it.mediaId }
+            val originalsNeedingDeleteConsent = mutableListOf<PhotoMetadataEntity>()
+            var encryptedCount = 0
+            var failedCount = 0
+
+            for (mediaId in mediaIds) {
+                val media = mediaDao.getMediaById(mediaId) ?: continue
+                if (PrivateVaultStorage.isVaultUri(media.contentUri) && vaultStorage.isEncrypted(mediaId)) {
+                    val prev = existingHidden[mediaId]
+                    mediaDao.insertHiddenMedia(
+                        listOf(
+                            HiddenMediaEntity(
+                                mediaId = mediaId,
+                                hiddenAt = prev?.hiddenAt ?: System.currentTimeMillis(),
+                                reason = HiddenMediaEntity.REASON_PRIVATE,
+                                encryptedPath = prev?.encryptedPath ?: vaultStorage.encryptedFileFor(mediaId).name,
+                                originalUri = prev?.originalUri
+                            )
+                        )
+                    )
+                    encryptedCount++
+                    continue
+                }
+                val sourceUri = Uri.parse(media.contentUri)
+                val encResult = vaultStorage.encryptFromUri(mediaId, sourceUri)
+                if (encResult.isSuccess) {
+                    val encFileName = encResult.getOrThrow()
+                    // Commit hidden_media + omni-vault:// BEFORE deleting from MediaStore so any
+                    // ContentObserver rescan immediately skips this ID and preserves omni-vault://.
+                    db.withTransaction {
+                        mediaDao.insertHiddenMedia(
+                            listOf(
+                                HiddenMediaEntity(
+                                    mediaId = mediaId,
+                                    reason = HiddenMediaEntity.REASON_PRIVATE,
+                                    encryptedPath = encFileName,
+                                    originalUri = media.contentUri
+                                )
+                            )
+                        )
+                        mediaDao.updateMediaContentUri(mediaId, PrivateVaultStorage.vaultUri(mediaId))
+                    }
+                    val deletedDirectly = fileOps.deleteFromMediaStore(media)
+                    if (!deletedDirectly && !media.isLocalImport) {
+                        originalsNeedingDeleteConsent.add(media)
+                    }
+                    encryptedCount++
+                } else {
+                    failedCount++
+                }
+            }
+            val deleteSender = if (originalsNeedingDeleteConsent.isNotEmpty()) {
+                fileOps.createDeleteRequestSender(originalsNeedingDeleteConsent)
+            } else null
+            VaultOperationResult(
+                processedCount = encryptedCount,
+                failedCount = failedCount,
+                deleteOriginalSender = deleteSender
             )
         } else {
-            mediaDao.removeHiddenMedia(mediaIds)
+            val existingHidden = mediaDao.getHiddenMediaByIds(mediaIds).associateBy { it.mediaId }
+            var restoredCount = 0
+            var failedCount = 0
+
+            for (mediaId in mediaIds) {
+                val media = mediaDao.getMediaById(mediaId)
+                val hiddenRow = existingHidden[mediaId]
+                if (media != null && vaultStorage.isEncrypted(mediaId)) {
+                    val restoreResult = fileOps.restoreStreamToMediaStore(media) { out ->
+                        vaultStorage.decryptToOutputStream(mediaId, out)
+                    }
+                    if (restoreResult.isSuccess) {
+                        val restored = restoreResult.getOrThrow()
+                        val rawId = restored.uri.lastPathSegment?.toLongOrNull()
+                        val newId = if (rawId != null) {
+                            if (media.isVideo) rawId or MediaStoreScanner.VIDEO_ID_BIT else rawId
+                        } else {
+                            mediaId
+                        }
+                        val now = System.currentTimeMillis()
+                        val restoredEntity = media.copy(
+                            id = newId,
+                            contentUri = restored.uri.toString(),
+                            relativePath = restored.relativePath,
+                            bucketId = restored.bucketId,
+                            bucketName = restored.bucketName,
+                            dateModified = now,
+                            isLocalImport = false
+                        )
+                        remapRestoredVaultEntity(oldId = mediaId, restoredEntity = restoredEntity)
+                        vaultStorage.deleteEncryptedFile(mediaId)
+                        restoredCount++
+                    } else {
+                        failedCount++
+                    }
+                } else {
+                    // Legacy non-encrypted vault entry: simply restore its original URI & unhide.
+                    db.withTransaction {
+                        if (media != null && hiddenRow?.originalUri != null) {
+                            mediaDao.updateMediaContentUri(mediaId, hiddenRow.originalUri)
+                        }
+                        mediaDao.removeHiddenMedia(listOf(mediaId))
+                    }
+                    restoredCount++
+                }
+            }
+            VaultOperationResult(
+                processedCount = restoredCount,
+                failedCount = failedCount,
+                deleteOriginalSender = null
+            )
         }
     }
+
+    internal suspend fun remapRestoredVaultEntity(
+        oldId: Long,
+        restoredEntity: PhotoMetadataEntity
+    ) {
+        db.withTransaction {
+            val tagIds = tagDao.getTagIdsForMedia(oldId)
+            val wasFavorite = mediaDao.isFavorite(oldId)
+
+            // Remove old rows first so the unique content_uri index cannot conflict.
+            mediaDao.removeHiddenMedia(listOf(oldId))
+            mediaDao.deleteRecycleBinItems(listOf(oldId))
+            if (restoredEntity.id != oldId) {
+                mediaDao.deleteFavorites(listOf(oldId))
+                tagDao.deleteAllTagsForMediaIds(listOf(oldId))
+                mediaDao.deleteByIds(listOf(oldId))
+            }
+
+            mediaDao.upsert(restoredEntity)
+            if (tagIds.isNotEmpty() && restoredEntity.id != oldId) {
+                tagDao.assignTagsToMediaBatch(listOf(restoredEntity.id), tagIds)
+            }
+            if (wasFavorite && restoredEntity.id != oldId) {
+                mediaDao.insertFavorite(FavoriteEntity(restoredEntity.id))
+            }
+        }
+    }
+
+    data class VaultOperationResult(
+        val processedCount: Int,
+        val failedCount: Int,
+        val deleteOriginalSender: IntentSender?
+    )
+
+    data class MoveCopyOperationResult(
+        val processedCount: Int,
+        val pendingDeleteIds: List<Long>,
+        val deleteOriginalSender: IntentSender?
+    )
+
+    data class DeleteOperationResult(
+        val deletedCount: Int,
+        val pendingDeleteIds: List<Long>,
+        val deleteOriginalSender: IntentSender?
+    )
 
     suspend fun createCustomAlbum(name: String): Result<AlbumEntity> = withContext(Dispatchers.IO) {
         val clean = name.trim()
@@ -404,7 +652,7 @@ class GalleryRepository(
                 .split(Regex("\\s+"))
                 .filter { it.isNotBlank() }
 
-            val dateFormatter = SimpleDateFormat("yyyy MMMM MMM dd EEE", Locale.getDefault())
+            var dateFormatter: SimpleDateFormat? = null
             val minDateMillis = computeMinDateMillis(filter.dateRange)
 
             return items.filter { item ->
@@ -449,25 +697,35 @@ class GalleryRepository(
                     val fileLower = item.displayName.lowercase(Locale.ROOT)
                     val albumLower = item.bucketName.lowercase(Locale.ROOT)
                     val mimeLower = item.mimeType.lowercase(Locale.ROOT)
-                    val dateLower = dateFormatter.format(Date(item.dateTaken)).lowercase(Locale.ROOT)
+                    var cachedDateLower: String? = null
 
-                    val tokenResults = queryTokens.map { token ->
+                    val tokenMatches: (String) -> Boolean = { token ->
                         val exactTag = tagLookupByNormalized[token]
                         val matchesTag = if (exactTag != null) {
                             item.tags.any { it.tagId == exactTag.tagId }
                         } else {
                             tagNamesLower.any { it.contains(token) }
                         }
-                        matchesTag ||
+                        if (matchesTag ||
                             fileLower.contains(token) ||
                             albumLower.contains(token) ||
-                            mimeLower.contains(token) ||
+                            mimeLower.contains(token)
+                        ) {
+                            true
+                        } else {
+                            val dateLower = cachedDateLower ?: run {
+                                val fmt = dateFormatter ?: SimpleDateFormat("yyyy MMMM MMM dd EEE", Locale.getDefault()).also {
+                                    dateFormatter = it
+                                }
+                                fmt.format(Date(item.dateTaken)).lowercase(Locale.ROOT).also { cachedDateLower = it }
+                            }
                             dateLower.contains(token)
+                        }
                     }
 
                     val textMatch = when (filter.tagMatchMode) {
-                        TagMatchMode.AND -> tokenResults.all { it }
-                        TagMatchMode.OR -> tokenResults.any { it }
+                        TagMatchMode.AND -> queryTokens.all(tokenMatches)
+                        TagMatchMode.OR -> queryTokens.any(tokenMatches)
                     }
                     if (!textMatch) return@filter false
                 }

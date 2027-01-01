@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,11 +54,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.R
 import com.example.data.db.RecycleBinEntity
 import com.example.data.model.MediaItemUi
 import com.example.data.prefs.LockMethod
+import com.example.security.PrivateVaultStorage
 import com.example.ui.GalleryViewModel
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EmptyStateView
@@ -134,10 +137,17 @@ fun RecycleBinScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(10.dp)
                         ) {
+                            val isVaultEntry = PrivateVaultStorage.isVaultUri(entry.originalUri)
                             AsyncImage(
                                 model = ImageRequest.Builder(context)
                                     .data(Uri.parse(entry.originalUri))
                                     .size(180)
+                                    .apply {
+                                        if (isVaultEntry) {
+                                            diskCachePolicy(CachePolicy.DISABLED)
+                                            memoryCachePolicy(CachePolicy.DISABLED)
+                                        }
+                                    }
                                     .build(),
                                 contentDescription = entry.displayName,
                                 contentScale = ContentScale.Crop,
@@ -217,6 +227,13 @@ fun PrivateVaultScreen(
     val isVaultUnlocked by viewModel.isVaultUnlocked.collectAsStateWithLifecycle()
     val privateItems by viewModel.privateVaultItems.collectAsStateWithLifecycle()
     val orderedIds = remember(privateItems) { privateItems.map { it.id } }
+    var showUnlockAllConfirm by remember { mutableStateOf(false) }
+    var itemPendingUnlock by remember { mutableStateOf<MediaItemUi?>(null) }
+
+    BackHandler {
+        viewModel.lockVault()
+        onBack()
+    }
 
     if (settings.appLockEnabled && settings.lockMethod != LockMethod.NONE && !isVaultUnlocked) {
         LockScreen(
@@ -238,7 +255,7 @@ fun PrivateVaultScreen(
                 Column {
                     Text("Private Vault", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        text = "${privateItems.size} locked item${if (privateItems.size == 1) "" else "s"}",
+                        text = "${privateItems.size} locked item${if (privateItems.size == 1) "" else "s"} • AES-256 encrypted",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -254,7 +271,7 @@ fun PrivateVaultScreen(
             },
             actions = {
                 if (privateItems.isNotEmpty()) {
-                    IconButton(onClick = { viewModel.setMediaPrivate(orderedIds, false) }) {
+                    IconButton(onClick = { showUnlockAllConfirm = true }) {
                         Icon(Icons.Filled.LockOpen, contentDescription = "Unlock all to gallery")
                     }
                 }
@@ -281,11 +298,37 @@ fun PrivateVaultScreen(
                         isSelected = false,
                         selectionMode = false,
                         onClick = { onOpenMedia(item, orderedIds) },
-                        onLongClick = { viewModel.setMediaPrivate(listOf(item.id), false) }
+                        onLongClick = { itemPendingUnlock = item }
                     )
                 }
             }
         }
+    }
+
+    if (showUnlockAllConfirm) {
+        ConfirmActionDialog(
+            title = "Unlock all items?",
+            message = "All ${privateItems.size} item${if (privateItems.size == 1) "" else "s"} will be decrypted and restored to the public gallery.",
+            confirmLabel = "Unlock All",
+            onConfirm = {
+                showUnlockAllConfirm = false
+                viewModel.setMediaPrivate(orderedIds, false)
+            },
+            onDismiss = { showUnlockAllConfirm = false }
+        )
+    }
+
+    itemPendingUnlock?.let { item ->
+        ConfirmActionDialog(
+            title = "Restore to gallery?",
+            message = "\"${item.displayName}\" will be decrypted and moved back to the public gallery.",
+            confirmLabel = "Restore",
+            onConfirm = {
+                itemPendingUnlock = null
+                viewModel.setMediaPrivate(listOf(item.id), false)
+            },
+            onDismiss = { itemPendingUnlock = null }
+        )
     }
 }
 

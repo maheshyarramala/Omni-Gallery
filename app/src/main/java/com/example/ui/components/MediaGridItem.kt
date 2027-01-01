@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Label
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.Icon
@@ -26,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.data.model.MediaItemUi
 import com.example.ui.theme.parseHexColor
@@ -54,11 +57,30 @@ fun MediaGridItem(
     thumbPixelSize: Int = 360
 ) {
     val context = LocalContext.current
-    val borderColor by animateColorAsState(
-        targetValue = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-        label = "selection_border"
-    )
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val borderColor = if (selectionMode) {
+        val animated by animateColorAsState(
+            targetValue = if (isSelected) primaryColor else Color.Transparent,
+            label = "selection_border"
+        )
+        animated
+    } else {
+        Color.Transparent
+    }
     val innerPadding = if (isSelected) 4.dp else 0.dp
+    val imageRequest = remember(item.contentUri, thumbPixelSize, item.isVaultEncrypted) {
+        ImageRequest.Builder(context)
+            .data(Uri.parse(item.contentUri))
+            .size(thumbPixelSize)
+            .crossfade(100)
+            .apply {
+                if (item.isVaultEncrypted) {
+                    diskCachePolicy(CachePolicy.DISABLED)
+                    memoryCachePolicy(CachePolicy.DISABLED)
+                }
+            }
+            .build()
+    }
 
     Box(
         modifier = modifier
@@ -77,11 +99,7 @@ fun MediaGridItem(
             .testTag("media_item_${item.id}")
     ) {
         AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(Uri.parse(item.contentUri))
-                .size(thumbPixelSize)
-                .crossfade(120)
-                .build(),
+            model = imageRequest,
             contentDescription = item.displayName,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -159,6 +177,26 @@ fun MediaGridItem(
                     color = Color.White,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // Encrypted Private Vault badge (top-start)
+        if (item.isVaultEncrypted) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(5.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.68f))
+                    .padding(horizontal = 4.dp, vertical = 3.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Lock,
+                    contentDescription = "Encrypted in Private Vault",
+                    tint = Color(0xFF6DD9B1),
+                    modifier = Modifier.size(11.dp)
                 )
             }
         }

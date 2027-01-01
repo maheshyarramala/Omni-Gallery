@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -69,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.data.media.ExifMetadata
 import com.example.data.model.MediaItemUi
@@ -97,7 +99,9 @@ fun PhotoViewerScreen(
     val recentTags by viewModel.recentTags.collectAsStateWithLifecycle()
     val allAlbums by viewModel.allAlbumsRaw.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val liveGallery by viewModel.repository.allEnrichedMedia.collectAsStateWithLifecycle(initialValue = emptyList())
+    val liveGallery by viewModel.allEnrichedMedia.collectAsStateWithLifecycle()
+
+    BackHandler(onBack = onBack)
 
     val items = remember(orderedMediaIds, liveGallery, initialMediaId) {
         val byId = liveGallery.associateBy { it.id }
@@ -186,10 +190,18 @@ fun PhotoViewerScreen(
                     )
             ) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(Uri.parse(pageItem.contentUri))
-                        .crossfade(true)
-                        .build(),
+                    model = remember(pageItem.contentUri, pageItem.isVaultEncrypted) {
+                        ImageRequest.Builder(context)
+                            .data(Uri.parse(pageItem.contentUri))
+                            .crossfade(true)
+                            .apply {
+                                if (pageItem.isVaultEncrypted) {
+                                    diskCachePolicy(CachePolicy.DISABLED)
+                                    memoryCachePolicy(CachePolicy.DISABLED)
+                                }
+                            }
+                            .build()
+                    },
                     contentDescription = pageItem.displayName,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
@@ -293,7 +305,7 @@ fun PhotoViewerScreen(
                                 onBack()
                             }
                         )
-                        if (!currentItem.isVideo) {
+                        if (!currentItem.isVideo && !currentItem.isVaultEncrypted) {
                             DropdownMenuItem(
                                 text = { Text("Set as wallpaper") },
                                 onClick = {
@@ -302,14 +314,16 @@ fun PhotoViewerScreen(
                                 }
                             )
                         }
-                        DropdownMenuItem(
-                            text = { Text("Open with…") },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null) },
-                            onClick = {
-                                showMenu = false
-                                viewModel.repository.fileOps.openWithExternalApp(currentItem.entity)
-                            }
-                        )
+                        if (!currentItem.isVaultEncrypted) {
+                            DropdownMenuItem(
+                                text = { Text("Open with…") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null) },
+                                onClick = {
+                                    showMenu = false
+                                    viewModel.repository.fileOps.openWithExternalApp(currentItem.entity)
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -406,7 +420,13 @@ fun PhotoViewerScreen(
                         ViewerAction(
                             icon = Icons.Filled.Edit,
                             label = "Edit",
-                            onClick = { onOpenEditor(currentItem.id) },
+                            onClick = {
+                                if (currentItem.isVaultEncrypted) {
+                                    viewModel.emitMessage("Restore from Private Vault before editing")
+                                } else {
+                                    onOpenEditor(currentItem.id)
+                                }
+                            },
                             testTag = "viewer_edit_button"
                         )
                     } else {
@@ -420,7 +440,13 @@ fun PhotoViewerScreen(
                     ViewerAction(
                         icon = Icons.Filled.Share,
                         label = "Share",
-                        onClick = { showShareDialog = true },
+                        onClick = {
+                            if (currentItem.isVaultEncrypted) {
+                                viewModel.emitMessage("Restore from Private Vault before sharing")
+                            } else {
+                                showShareDialog = true
+                            }
+                        },
                         testTag = "viewer_share_button"
                     )
                     ViewerAction(

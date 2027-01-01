@@ -109,7 +109,9 @@ data class FavoriteEntity(
 data class HiddenMediaEntity(
     @PrimaryKey @ColumnInfo(name = "media_id") val mediaId: Long,
     @ColumnInfo(name = "hidden_at") val hiddenAt: Long = System.currentTimeMillis(),
-    val reason: String = REASON_PRIVATE
+    val reason: String = REASON_PRIVATE,
+    @ColumnInfo(name = "encrypted_path") val encryptedPath: String? = null,
+    @ColumnInfo(name = "original_uri") val originalUri: String? = null
 ) {
     companion object {
         const val REASON_PRIVATE = "PRIVATE"

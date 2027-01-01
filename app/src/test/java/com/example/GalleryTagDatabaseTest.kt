@@ -170,12 +170,64 @@ class GalleryTagDatabaseTest {
         db.mediaDao().upsertAll(listOf(makePhoto(1, bucketId = 10), makePhoto(2, bucketId = 20)))
         db.albumDao().upsertAlbum(AlbumEntity(bucketId = 20, name = "SecretFolder", relativePath = "Pictures/Secret/", isHidden = true))
         db.mediaDao().insertFavorite(FavoriteEntity(1L))
-        db.mediaDao().insertHiddenMedia(listOf(HiddenMediaEntity(2L, reason = HiddenMediaEntity.REASON_PRIVATE)))
+        db.mediaDao().insertHiddenMedia(
+            listOf(
+                HiddenMediaEntity(
+                    mediaId = 2L,
+                    reason = HiddenMediaEntity.REASON_PRIVATE,
+                    encryptedPath = "vault_2.enc",
+                    originalUri = "content://media/external/images/media/2"
+                )
+            )
+        )
 
         assertTrue(db.mediaDao().isFavorite(1L))
         assertFalse(db.mediaDao().isFavorite(2L))
         assertEquals(listOf(2L), db.mediaDao().observeHiddenMediaIdsByReason(HiddenMediaEntity.REASON_PRIVATE).first())
+        // Rescan pruning and upsert queries must protect rows backed by Private Vault storage.
+        assertEquals(listOf(1L), db.mediaDao().getAllDeviceMediaIds())
+        assertEquals(listOf(2L), db.mediaDao().getAllHiddenMediaIds())
+        val hiddenEntry = db.mediaDao().getHiddenMediaById(2L)!!
+        assertEquals("vault_2.enc", hiddenEntry.encryptedPath)
+        assertEquals("content://media/external/images/media/2", hiddenEntry.originalUri)
         assertTrue(db.albumDao().getAlbumById(20L)!!.isHidden)
+    }
+
+    @Test
+    fun `remapRestoredVaultEntity moves tags and favorites to new MediaStore ID without duplicates`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = GalleryRepository(context, db, com.example.data.prefs.SettingsDataStore(context))
+
+        val oldPhoto = makePhoto(10L, "secret.jpg").copy(contentUri = "omni-vault://media/10")
+        db.mediaDao().upsert(oldPhoto)
+        val tagId = db.tagDao().insertTag(TagEntity(name = "PrivateDocs", normalizedName = "privatedocs", colorHex = "#1B6E53"))
+        db.tagDao().assignTagsToMediaBatch(listOf(10L), listOf(tagId))
+        db.mediaDao().insertFavorite(FavoriteEntity(10L))
+        db.mediaDao().insertHiddenMedia(
+            listOf(
+                HiddenMediaEntity(
+                    mediaId = 10L,
+                    reason = HiddenMediaEntity.REASON_PRIVATE,
+                    encryptedPath = "vault_10.enc",
+                    originalUri = "content://media/external/images/media/10"
+                )
+            )
+        )
+
+        val restored = oldPhoto.copy(
+            id = 99L,
+            contentUri = "content://media/external/images/media/99"
+        )
+        repo.remapRestoredVaultEntity(oldId = 10L, restoredEntity = restored)
+
+        assertEquals(null, db.mediaDao().getMediaById(10L))
+        assertEquals("content://media/external/images/media/99", db.mediaDao().getMediaById(99L)?.contentUri)
+        assertEquals(listOf(tagId), db.tagDao().getTagIdsForMedia(99L))
+        assertTrue(db.tagDao().getTagIdsForMedia(10L).isEmpty())
+        assertTrue(db.mediaDao().isFavorite(99L))
+        assertFalse(db.mediaDao().isFavorite(10L))
+        assertTrue(db.mediaDao().getAllHiddenMediaIds().isEmpty())
+        assertEquals(listOf(99L), db.mediaDao().observeAllMedia().first().map { it.id })
     }
 
     @Test

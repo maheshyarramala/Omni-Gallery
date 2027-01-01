@@ -5,6 +5,10 @@ import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.isActive
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -57,7 +61,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -79,7 +88,8 @@ fun VideoPlayerScreen(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
-    val liveGallery by viewModel.repository.allEnrichedMedia.collectAsStateWithLifecycle(initialValue = emptyList())
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val liveGallery by viewModel.allEnrichedMedia.collectAsStateWithLifecycle()
     val allTags by viewModel.sortedTags.collectAsStateWithLifecycle()
     val recentTags by viewModel.recentTags.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -103,15 +113,65 @@ fun VideoPlayerScreen(
     var showDetails by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    val exoPlayer = remember(video.contentUri) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.parse(video.contentUri)))
-            prepare()
-            playWhenReady = true
+    var decryptedTempFile by remember(video.id) { mutableStateOf<File?>(null) }
+    var resolvedPlaybackUri by remember(video.id) {
+        mutableStateOf(if (video.isVaultEncrypted) null else Uri.parse(video.contentUri))
+    }
+    var videoMetadata by remember(video.id) { mutableStateOf(ExifMetadata()) }
+    var decryptGeneration by remember(video.id) { mutableStateOf(0) }
+    val isDisposedRef = remember(video.id) { AtomicBoolean(false) }
+
+    LaunchedEffect(video.id, video.contentUri, decryptGeneration) {
+        if (video.isVaultEncrypted) {
+            val ext = video.displayName.substringAfterLast('.', "mp4")
+            val tempFile = viewModel.repository.vaultStorage.decryptToStreamFile(video.id, ext)
+            if (tempFile != null) {
+                if (!isActive || isDisposedRef.get()) {
+                    // Screen closed while decrypting: immediately delete temp file so nothing leaks.
+                    runCatching { tempFile.delete() }
+                    return@LaunchedEffect
+                }
+                decryptedTempFile?.let { prev ->
+                    if (prev.absolutePath != tempFile.absolutePath) {
+                        runCatching { if (prev.exists()) prev.delete() }
+                    }
+                }
+                decryptedTempFile = tempFile
+                resolvedPlaybackUri = Uri.fromFile(tempFile)
+            } else if (!isDisposedRef.get() && isActive) {
+                viewModel.emitMessage("Could not decrypt vault video")
+                onBack()
+            }
         }
     }
 
-    DisposableEffect(exoPlayer) {
+    LaunchedEffect(showDetails, resolvedPlaybackUri) {
+        if (showDetails) {
+            val uri = resolvedPlaybackUri ?: return@LaunchedEffect
+            videoMetadata = viewModel.repository.fileOps.readVideoMetadata(uri, video.entity)
+        }
+    }
+
+    val exoPlayer = remember(video.id) {
+        val audioAttributes = AudioAttributes.Builder()
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .setUsage(C.USAGE_MEDIA)
+            .build()
+        ExoPlayer.Builder(context)
+            .setAudioAttributes(audioAttributes, true)
+            .build()
+    }
+
+    LaunchedEffect(exoPlayer, resolvedPlaybackUri) {
+        val uri = resolvedPlaybackUri ?: return@LaunchedEffect
+        exoPlayer.setMediaItem(MediaItem.fromUri(uri))
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+    }
+
+    BackHandler(onBack = onBack)
+
+    DisposableEffect(exoPlayer, lifecycleOwner) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -123,19 +183,40 @@ fun VideoPlayerScreen(
                 }
             }
         }
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    exoPlayer.playWhenReady = false
+                    exoPlayer.pause()
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (video.isVaultEncrypted && decryptedTempFile?.exists() == false) {
+                        decryptGeneration++
+                    }
+                }
+                else -> Unit
+            }
+        }
         exoPlayer.addListener(listener)
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
         onDispose {
+            isDisposedRef.set(true)
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
             exoPlayer.removeListener(listener)
+            exoPlayer.stop()
             exoPlayer.release()
+            decryptedTempFile?.let { file -> runCatching { if (file.exists()) file.delete() } }
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
     LaunchedEffect(exoPlayer, isPlaying) {
-        while (true) {
+        positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        if (exoPlayer.duration > 0L) durationMs = exoPlayer.duration
+        while (isPlaying) {
+            delay(250L)
             positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             if (exoPlayer.duration > 0L) durationMs = exoPlayer.duration
-            delay(250L)
         }
     }
 
@@ -153,11 +234,15 @@ fun VideoPlayerScreen(
                 PlayerView(ctx).apply {
                     player = exoPlayer
                     useController = false
+                    keepScreenOn = isPlaying
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                 }
+            },
+            update = { playerView ->
+                playerView.keepScreenOn = isPlaying
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -327,7 +412,7 @@ fun VideoPlayerScreen(
     if (showDetails) {
         MediaDetailsBottomSheet(
             item = video,
-            exif = ExifMetadata(),
+            exif = videoMetadata,
             onEditTags = { showTagSheet = true },
             onDismiss = { showDetails = false }
         )

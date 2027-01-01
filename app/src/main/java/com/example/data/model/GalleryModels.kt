@@ -31,6 +31,7 @@ data class MediaItemUi(
     val durationMs: Long get() = entity.durationMs
     val sizeBytes: Long get() = entity.sizeBytes
     val mimeType: String get() = entity.mimeType
+    val isVaultEncrypted: Boolean get() = com.example.security.PrivateVaultStorage.isVaultUri(entity.contentUri)
 }
 
 data class TagChipInfo(

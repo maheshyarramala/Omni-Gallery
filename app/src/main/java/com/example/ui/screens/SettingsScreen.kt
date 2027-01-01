@@ -23,7 +23,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.GridView
@@ -82,6 +85,9 @@ fun SettingsScreen(
     onOpenPrivateVault: () -> Unit,
     onOpenHiddenFolders: () -> Unit,
     onOpenTags: () -> Unit,
+    onOpenAiHub: () -> Unit,
+    onOpenPeople: () -> Unit,
+    onOpenCleaner: () -> Unit,
     onSetupLock: (LockMethod) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -267,6 +273,33 @@ fun SettingsScreen(
                 }
             }
 
+            // Offline AI & Smart Tools
+            item {
+                SettingsSection("Offline AI & Smart Tools", Icons.Outlined.AutoAwesome) {
+                    SettingsNavRow(
+                        icon = Icons.Outlined.AutoAwesome,
+                        title = "Offline AI Studio",
+                        subtitle = "Smart search, OCR, auto labels, indexing & ONNX models",
+                        onClick = onOpenAiHub,
+                        testTag = "settings_ai_hub_row"
+                    )
+                    SettingsNavRow(
+                        icon = Icons.Outlined.Face,
+                        title = "People & Face Grouping",
+                        subtitle = "Opt-in on-device albums with encrypted descriptors",
+                        onClick = onOpenPeople,
+                        testTag = "settings_people_row"
+                    )
+                    SettingsNavRow(
+                        icon = Icons.Outlined.CleaningServices,
+                        title = "AI Gallery Cleaner",
+                        subtitle = "Duplicates, similar shots, blur & large file cleanup",
+                        onClick = onOpenCleaner,
+                        testTag = "settings_cleaner_row"
+                    )
+                }
+            }
+
             // Recycle Bin & Tags & Editor
             item {
                 SettingsSection("Tools & Library", Icons.Outlined.PhotoFilter) {
@@ -328,7 +361,7 @@ fun SettingsScreen(
                 SettingsSection("About", Icons.Outlined.Info) {
                     SettingsNavRow(
                         icon = Icons.Outlined.Info,
-                        title = "TagVault Gallery v1.0",
+                        title = "Omni Gallery v1.0",
                         subtitle = "Offline-first • Zero ads • Zero cloud • Smart Photo Tags",
                         onClick = { showAboutDialog = true }
                     )
@@ -379,7 +412,7 @@ fun SettingsScreen(
     if (showAboutDialog) {
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
-            title = { Text("TagVault Gallery") },
+            title = { Text("Omni Gallery") },
             text = {
                 Text(
                     "Version 1.0\n\nA fast, offline-first Android photo & video gallery inspired by Fossify Gallery, featuring Smart Multi-Tag organization, instant AND/OR tag search, built-in photo editing, Media3 video playback, EXIF inspection & stripping, Recycle Bin, and PIN/Pattern/Biometric Private Vault.\n\n100% of your media and tags stay on your device."

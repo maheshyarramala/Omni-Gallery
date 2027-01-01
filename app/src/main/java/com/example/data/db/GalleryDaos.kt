@@ -16,7 +16,7 @@ interface MediaDao {
     @Query("SELECT * FROM photo_metadata WHERE id = :mediaId LIMIT 1")
     suspend fun getMediaById(mediaId: Long): PhotoMetadataEntity?
 
-    @Query("SELECT id FROM photo_metadata WHERE is_local_import = 0")
+    @Query("SELECT id FROM photo_metadata WHERE is_local_import = 0 AND id NOT IN (SELECT media_id FROM hidden_media)")
     suspend fun getAllDeviceMediaIds(): List<Long>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -39,6 +39,9 @@ interface MediaDao {
         newRelativePath: String,
         newUri: String
     )
+
+    @Query("UPDATE photo_metadata SET content_uri = :newUri WHERE id = :mediaId")
+    suspend fun updateMediaContentUri(mediaId: Long, newUri: String)
 
     // Favorites
     @Query("SELECT media_id FROM favorites")
@@ -65,6 +68,15 @@ interface MediaDao {
 
     @Query("SELECT media_id FROM hidden_media WHERE reason = :reason")
     fun observeHiddenMediaIdsByReason(reason: String): Flow<List<Long>>
+
+    @Query("SELECT media_id FROM hidden_media")
+    suspend fun getAllHiddenMediaIds(): List<Long>
+
+    @Query("SELECT * FROM hidden_media WHERE media_id IN (:mediaIds)")
+    suspend fun getHiddenMediaByIds(mediaIds: List<Long>): List<HiddenMediaEntity>
+
+    @Query("SELECT * FROM hidden_media WHERE media_id = :mediaId LIMIT 1")
+    suspend fun getHiddenMediaById(mediaId: Long): HiddenMediaEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertHiddenMedia(items: List<HiddenMediaEntity>)

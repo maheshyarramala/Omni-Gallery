@@ -1,6 +1,10 @@
 package com.example.ui.navigation
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -44,6 +48,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -52,12 +57,18 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.prefs.LockMethod
+import com.example.ui.AiViewModel
 import com.example.ui.GalleryViewModel
+import com.example.ui.screens.AiHubScreen
 import com.example.ui.screens.AlbumsScreen
+import com.example.ui.screens.BackgroundRemovalScreen
+import com.example.ui.screens.CleanerScreen
 import com.example.ui.screens.CollectionDetailScreen
 import com.example.ui.screens.FavoritesScreen
 import com.example.ui.screens.HiddenFoldersScreen
 import com.example.ui.screens.LockScreen
+import com.example.ui.screens.PeopleScreen
+import com.example.ui.screens.PersonDetailScreen
 import com.example.ui.screens.PhotoEditorScreen
 import com.example.ui.screens.PhotoViewerScreen
 import com.example.ui.screens.PhotosScreen
@@ -105,6 +116,18 @@ sealed class GalleryRoute(val route: String) {
     data object SetupLock : GalleryRoute("setup_lock/{method}") {
         fun create(method: LockMethod) = "setup_lock/${method.name}"
     }
+
+    data object AiHub : GalleryRoute("ai_hub")
+    data object AiPeople : GalleryRoute("ai_people")
+    data object AiCleaner : GalleryRoute("ai_cleaner")
+
+    data object AiPersonDetail : GalleryRoute("ai_person_detail/{personId}/{title}") {
+        fun create(personId: Long, title: String) = "ai_person_detail/$personId/${Uri.encode(title)}"
+    }
+
+    data object AiBackgroundRemoval : GalleryRoute("ai_bg_removal/{mediaId}") {
+        fun create(mediaId: Long) = "ai_bg_removal/$mediaId"
+    }
 }
 
 private data class NavTab(
@@ -148,12 +171,34 @@ fun TagVaultAppRoot(
     }
 
     val navController = rememberNavController()
+    val aiViewModel: AiViewModel = viewModel()
     val snackbarHostState = remember { SnackbarHostState() }
     var activeViewerOrder by remember { mutableStateOf<List<Long>>(emptyList()) }
+
+    val deleteConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.onDeleteConsentResult(approved = result.resultCode == android.app.Activity.RESULT_OK)
+    }
 
     LaunchedEffect(Unit) {
         viewModel.snackbar.collectLatest { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        aiViewModel.snackbar.collectLatest { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.pendingDeleteSender.collectLatest { sender ->
+            viewModel.suppressNextBackgroundLock()
+            runCatching {
+                deleteConsentLauncher.launch(IntentSenderRequest.Builder(sender).build())
+            }
         }
     }
 
@@ -250,6 +295,10 @@ fun TagVaultAppRoot(
                     modifier = Modifier.weight(1f)
                 ) {
                     composable(GalleryRoute.Photos.route) {
+                        val selectedIds by viewModel.selectedIds.collectAsStateWithLifecycle()
+                        BackHandler(enabled = selectedIds.isNotEmpty()) {
+                            viewModel.clearSelection()
+                        }
                         PhotosScreen(
                             viewModel = viewModel,
                             onOpenSearch = { navController.navigate(GalleryRoute.Search.route) },
@@ -260,6 +309,7 @@ fun TagVaultAppRoot(
                         )
                     }
                     composable(GalleryRoute.Albums.route) {
+                        BackHandler { navigateToTab(GalleryRoute.Photos.route) }
                         AlbumsScreen(
                             viewModel = viewModel,
                             onOpenAlbum = { id, name ->
@@ -269,6 +319,11 @@ fun TagVaultAppRoot(
                         )
                     }
                     composable(GalleryRoute.Videos.route) {
+                        val selectedIds by viewModel.selectedIds.collectAsStateWithLifecycle()
+                        BackHandler {
+                            if (selectedIds.isNotEmpty()) viewModel.clearSelection()
+                            else navigateToTab(GalleryRoute.Photos.route)
+                        }
                         VideosScreen(
                             viewModel = viewModel,
                             onOpenVideo = { video ->
@@ -278,6 +333,7 @@ fun TagVaultAppRoot(
                         )
                     }
                     composable(GalleryRoute.Tags.route) {
+                        BackHandler { navigateToTab(GalleryRoute.Photos.route) }
                         TagsScreen(
                             viewModel = viewModel,
                             onOpenTag = { tagId, name ->
@@ -287,6 +343,11 @@ fun TagVaultAppRoot(
                         )
                     }
                     composable(GalleryRoute.Favorites.route) {
+                        val selectedIds by viewModel.selectedIds.collectAsStateWithLifecycle()
+                        BackHandler {
+                            if (selectedIds.isNotEmpty()) viewModel.clearSelection()
+                            else navigateToTab(GalleryRoute.Photos.route)
+                        }
                         FavoritesScreen(
                             viewModel = viewModel,
                             onOpenMedia = { item, order -> openMedia(item.id, item.isVideo, order) },
@@ -294,20 +355,26 @@ fun TagVaultAppRoot(
                         )
                     }
                     composable(GalleryRoute.Settings.route) {
+                        BackHandler { navigateToTab(GalleryRoute.Photos.route) }
                         SettingsScreen(
                             viewModel = viewModel,
                             onOpenRecycleBin = { navController.navigate(GalleryRoute.RecycleBin.route) },
                             onOpenPrivateVault = { navController.navigate(GalleryRoute.PrivateVault.route) },
                             onOpenHiddenFolders = { navController.navigate(GalleryRoute.HiddenFolders.route) },
                             onOpenTags = { navigateToTab(GalleryRoute.Tags.route) },
+                            onOpenAiHub = { navController.navigate(GalleryRoute.AiHub.route) },
+                            onOpenPeople = { navController.navigate(GalleryRoute.AiPeople.route) },
+                            onOpenCleaner = { navController.navigate(GalleryRoute.AiCleaner.route) },
                             onSetupLock = { method ->
                                 navController.navigate(GalleryRoute.SetupLock.create(method))
                             }
                         )
                     }
                     composable(GalleryRoute.Search.route) {
+                        BackHandler { navController.popBackStack() }
                         SearchScreen(
                             viewModel = viewModel,
+                            aiViewModel = aiViewModel,
                             onBack = { navController.popBackStack() },
                             onOpenMedia = { item, order -> openMedia(item.id, item.isVideo, order) }
                         )
@@ -321,9 +388,17 @@ fun TagVaultAppRoot(
                     ) { entry ->
                         val bucketId = entry.arguments?.getLong("bucketId") ?: 0L
                         val title = entry.arguments?.getString("title") ?: "Album"
-                        val allMedia by viewModel.repository.allEnrichedMedia.collectAsStateWithLifecycle(emptyList())
+                        val allMedia by viewModel.allEnrichedMedia.collectAsStateWithLifecycle()
+                        val selectedIds by viewModel.selectedIds.collectAsStateWithLifecycle()
                         val albumItems = remember(allMedia, bucketId) {
                             allMedia.filter { it.bucketId == bucketId && !it.isPrivate }
+                        }
+                        BackHandler {
+                            if (selectedIds.isNotEmpty()) {
+                                viewModel.clearSelection()
+                            } else {
+                                navController.popBackStack()
+                            }
                         }
                         CollectionDetailScreen(
                             title = title,
@@ -345,9 +420,17 @@ fun TagVaultAppRoot(
                     ) { entry ->
                         val tagId = entry.arguments?.getLong("tagId") ?: 0L
                         val title = entry.arguments?.getString("title") ?: "Tag"
-                        val allMedia by viewModel.repository.allEnrichedMedia.collectAsStateWithLifecycle(emptyList())
+                        val allMedia by viewModel.allEnrichedMedia.collectAsStateWithLifecycle()
+                        val selectedIds by viewModel.selectedIds.collectAsStateWithLifecycle()
                         val tagItems = remember(allMedia, tagId) {
                             allMedia.filter { !it.isPrivate && it.tags.any { t -> t.tagId == tagId } }
+                        }
+                        BackHandler {
+                            if (selectedIds.isNotEmpty()) {
+                                viewModel.clearSelection()
+                            } else {
+                                navController.popBackStack()
+                            }
                         }
                         CollectionDetailScreen(
                             title = "#$title",
@@ -397,10 +480,69 @@ fun TagVaultAppRoot(
                         PhotoEditorScreen(
                             mediaId = mediaId,
                             viewModel = viewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenBackgroundRemoval = { id ->
+                                navController.navigate(GalleryRoute.AiBackgroundRemoval.create(id))
+                            }
+                        )
+                    }
+                    composable(GalleryRoute.AiHub.route) {
+                        AiHubScreen(
+                            aiViewModel = aiViewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenPeople = { navController.navigate(GalleryRoute.AiPeople.route) },
+                            onOpenCleaner = { navController.navigate(GalleryRoute.AiCleaner.route) }
+                        )
+                    }
+                    composable(GalleryRoute.AiPeople.route) {
+                        PeopleScreen(
+                            galleryViewModel = viewModel,
+                            aiViewModel = aiViewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenPerson = { id, title ->
+                                navController.navigate(GalleryRoute.AiPersonDetail.create(id, title))
+                            }
+                        )
+                    }
+                    composable(
+                        route = GalleryRoute.AiPersonDetail.route,
+                        arguments = listOf(
+                            navArgument("personId") { type = NavType.LongType },
+                            navArgument("title") { type = NavType.StringType }
+                        )
+                    ) { entry ->
+                        val personId = entry.arguments?.getLong("personId") ?: 0L
+                        val title = entry.arguments?.getString("title") ?: "Person"
+                        PersonDetailScreen(
+                            personId = personId,
+                            initialTitle = title,
+                            galleryViewModel = viewModel,
+                            aiViewModel = aiViewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenMedia = { item, order -> openMedia(item.id, item.isVideo, order) }
+                        )
+                    }
+                    composable(GalleryRoute.AiCleaner.route) {
+                        CleanerScreen(
+                            galleryViewModel = viewModel,
+                            aiViewModel = aiViewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenMedia = { item, order -> openMedia(item.id, item.isVideo, order) }
+                        )
+                    }
+                    composable(
+                        route = GalleryRoute.AiBackgroundRemoval.route,
+                        arguments = listOf(navArgument("mediaId") { type = NavType.LongType })
+                    ) { entry ->
+                        val mediaId = entry.arguments?.getLong("mediaId") ?: 0L
+                        BackgroundRemovalScreen(
+                            mediaId = mediaId,
+                            viewModel = viewModel,
                             onBack = { navController.popBackStack() }
                         )
                     }
                     composable(GalleryRoute.RecycleBin.route) {
+                        BackHandler { navController.popBackStack() }
                         RecycleBinScreen(
                             viewModel = viewModel,
                             onBack = { navController.popBackStack() }
@@ -414,6 +556,7 @@ fun TagVaultAppRoot(
                         )
                     }
                     composable(GalleryRoute.HiddenFolders.route) {
+                        BackHandler { navController.popBackStack() }
                         HiddenFoldersScreen(
                             viewModel = viewModel,
                             onBack = { navController.popBackStack() }

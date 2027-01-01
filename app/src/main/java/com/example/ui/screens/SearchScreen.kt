@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Label
@@ -36,23 +37,29 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.ai.SemanticSearchEngine
 import com.example.data.model.GalleryFilterState
 import com.example.data.model.MediaItemUi
 import com.example.data.model.MediaTypeFilter
 import com.example.data.model.TagMatchMode
+import com.example.ui.AiViewModel
 import com.example.ui.GalleryViewModel
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.MediaGridItem
@@ -62,14 +69,54 @@ import com.example.ui.theme.parseHexColor
 @Composable
 fun SearchScreen(
     viewModel: GalleryViewModel,
+    aiViewModel: AiViewModel,
     onBack: () -> Unit,
     onOpenMedia: (MediaItemUi, List<Long>) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val searchFilter by viewModel.searchFilter.collectAsStateWithLifecycle()
-    val results by viewModel.searchResults.collectAsStateWithLifecycle()
+    val traditionalResults by viewModel.searchResults.collectAsStateWithLifecycle()
+    val allMedia by viewModel.allEnrichedMedia.collectAsStateWithLifecycle()
     val tags by viewModel.sortedTags.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val aiSettings by aiViewModel.aiSettings.collectAsStateWithLifecycle()
+    val aiLabelsByMedia by aiViewModel.activeLabelsByMedia.collectAsStateWithLifecycle()
+    val aiOcrByMedia by aiViewModel.ocrByMedia.collectAsStateWithLifecycle()
+
+    var smartAiMode by remember { mutableStateOf(true) }
+
+    val smartMatches = remember(
+        searchFilter.searchQuery,
+        allMedia,
+        aiLabelsByMedia,
+        aiOcrByMedia,
+        aiSettings.smartSearchEnabled,
+        smartAiMode
+    ) {
+        if (!smartAiMode || !aiSettings.smartSearchEnabled || searchFilter.searchQuery.trim().length < 2) {
+            emptyList()
+        } else {
+            SemanticSearchEngine.search(
+                query = searchFilter.searchQuery,
+                mediaItems = allMedia,
+                labelsByMedia = aiLabelsByMedia,
+                ocrByMedia = aiOcrByMedia
+            )
+        }
+    }
+    val smartReasonsById = remember(smartMatches) {
+        smartMatches.associate { it.mediaId to it.reasons }
+    }
+    val results = remember(traditionalResults, smartMatches, allMedia, searchFilter.searchQuery, smartAiMode) {
+        if (smartAiMode && smartMatches.isNotEmpty() && searchFilter.selectedTagIds.isEmpty() && !searchFilter.favoritesOnly) {
+            val byId = allMedia.associateBy { it.id }
+            val ranked = smartMatches.mapNotNull { byId[it.mediaId] }
+            val seen = ranked.mapTo(HashSet()) { it.id }
+            ranked + traditionalResults.filterNot { it.id in seen }
+        } else {
+            traditionalResults
+        }
+    }
 
     val orderedIds = remember(results) { results.map { it.id } }
 
@@ -149,6 +196,35 @@ fun SearchScreen(
                     label = { Text("Favorites") },
                     leadingIcon = { Icon(Icons.Filled.Favorite, contentDescription = null, modifier = Modifier.size(16.dp)) }
                 )
+                if (aiSettings.smartSearchEnabled) {
+                    FilterChip(
+                        selected = smartAiMode,
+                        onClick = { smartAiMode = !smartAiMode },
+                        label = { Text("Smart AI") },
+                        leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.testTag("search_smart_ai_chip")
+                    )
+                }
+            }
+
+            // Suggested Smart AI queries (OCR, semantic labels, natural language)
+            if (aiSettings.smartSearchEnabled && smartAiMode && searchFilter.searchQuery.isBlank()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    SemanticSearchEngine.SUGGESTED_QUERIES.forEach { suggestion ->
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                viewModel.updateSearchFilter { it.copy(searchQuery = suggestion) }
+                            },
+                            label = { Text(suggestion.replaceFirstChar { it.uppercase() }) }
+                        )
+                    }
+                }
             }
 
             // Selectable Smart Tag chips
@@ -226,13 +302,31 @@ fun SearchScreen(
                     .testTag("search_results_grid")
             ) {
                 items(results, key = { it.id }) { item ->
-                    MediaGridItem(
-                        item = item,
-                        isSelected = false,
-                        selectionMode = false,
-                        onClick = { onOpenMedia(item, orderedIds) },
-                        onLongClick = {}
-                    )
+                    val reasons = smartReasonsById[item.id]
+                    Box {
+                        MediaGridItem(
+                            item = item,
+                            isSelected = false,
+                            selectionMode = false,
+                            onClick = { onOpenMedia(item, orderedIds) },
+                            onLongClick = {}
+                        )
+                        if (!reasons.isNullOrEmpty() && smartAiMode) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                                shape = RoundedCornerShape(topStart = 8.dp),
+                                modifier = Modifier.align(Alignment.BottomEnd)
+                            ) {
+                                Text(
+                                    text = reasons.first(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

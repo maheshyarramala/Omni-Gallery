@@ -11,12 +11,16 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.media.MediaAccessLevel
+import com.example.data.media.MediaStoreObserver
 import com.example.ui.GalleryViewModel
 import com.example.ui.navigation.TagVaultAppRoot
 import com.example.ui.theme.TagVaultTheme
@@ -30,6 +34,7 @@ class MainActivity : FragmentActivity() {
         setContent {
             val viewModel: GalleryViewModel = viewModel()
             val settings by viewModel.settings.collectAsStateWithLifecycle()
+            val observerScope = rememberCoroutineScope()
 
             val permissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -45,16 +50,39 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            // Re-check permissions when returning from Android Settings (revocation / grant handling)
+            val mediaStoreObserver = remember(applicationContext, observerScope) {
+                MediaStoreObserver(
+                    context = applicationContext,
+                    scope = observerScope,
+                    onMediaChanged = {
+                        if (viewModel.mediaAccess.value != MediaAccessLevel.NONE) {
+                            viewModel.rescanMedia()
+                        }
+                    }
+                )
+            }
+
+            // Re-check permissions on resume and keep a debounced MediaStore observer active while started.
             val lifecycleOwner = LocalLifecycleOwner.current
-            DisposableEffect(lifecycleOwner) {
+            DisposableEffect(lifecycleOwner, mediaStoreObserver) {
                 val observer = LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_RESUME) {
-                        viewModel.refreshMediaAccessAndScan()
+                    when (event) {
+                        Lifecycle.Event.ON_START -> mediaStoreObserver.register()
+                        Lifecycle.Event.ON_RESUME -> viewModel.refreshMediaAccessAndScan()
+                        Lifecycle.Event.ON_STOP -> {
+                            mediaStoreObserver.unregister()
+                            if (!isChangingConfigurations) {
+                                viewModel.onAppBackgrounded()
+                            }
+                        }
+                        else -> Unit
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
-                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                onDispose {
+                    mediaStoreObserver.unregister()
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                }
             }
 
             TagVaultTheme(
@@ -65,14 +93,17 @@ class MainActivity : FragmentActivity() {
                 TagVaultAppRoot(
                     viewModel = viewModel,
                     onRequestPermissions = {
+                        viewModel.suppressNextBackgroundLock()
                         permissionLauncher.launch(viewModel.repository.requiredPermissions())
                     },
                     onPickPhotos = {
+                        viewModel.suppressNextBackgroundLock()
                         photoPickerLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                         )
                     },
                     onOpenAppSettings = {
+                        viewModel.suppressNextBackgroundLock()
                         val intent = Intent(
                             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             Uri.fromParts("package", packageName, null)

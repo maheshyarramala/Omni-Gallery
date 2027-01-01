@@ -41,7 +41,7 @@ object AppLockManager {
 
     fun showBiometricPrompt(
         activity: FragmentActivity,
-        title: String = "Unlock TagVault",
+        title: String = "Unlock Omni Gallery",
         subtitle: String = "Confirm your identity to access protected media",
         negativeButtonText: String = "Use PIN/Pattern",
         onSuccess: () -> Unit,

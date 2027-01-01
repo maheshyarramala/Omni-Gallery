@@ -24,7 +24,13 @@ val AmoledCanvas = Color(0xFF000000)
 val AmoledSurface = Color(0xFF0A0C0B)
 val AmoledSurfaceVariant = Color(0xFF171A18)
 
-fun parseHexColor(hex: String, fallback: Color = EmeraldPrimaryLight): Color =
-    runCatching {
+private val parsedColorCache = java.util.concurrent.ConcurrentHashMap<String, Color>()
+
+fun parseHexColor(hex: String, fallback: Color = EmeraldPrimaryLight): Color {
+    parsedColorCache[hex]?.let { return it }
+    val parsed = runCatching {
         Color(android.graphics.Color.parseColor(hex))
     }.getOrDefault(fallback)
+    parsedColorCache[hex] = parsed
+    return parsed
+}

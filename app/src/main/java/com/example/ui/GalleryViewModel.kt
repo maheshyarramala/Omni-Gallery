@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.content.Intent
+import android.content.IntentSender
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -81,13 +82,25 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val _snackbar = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbar: SharedFlow<String> = _snackbar.asSharedFlow()
 
+    private val _pendingDeleteSender = MutableSharedFlow<IntentSender>(extraBufferCapacity = 2)
+    val pendingDeleteSender: SharedFlow<IntentSender> = _pendingDeleteSender.asSharedFlow()
+
+    sealed interface PendingDeleteAction {
+        data object VaultOriginal : PendingDeleteAction
+        data class MoveOriginal(val mediaIds: List<Long>) : PendingDeleteAction
+        data class PermanentDelete(val mediaIds: List<Long>, val removeFromBin: Boolean) : PendingDeleteAction
+    }
+
+    @Volatile private var activePendingDeleteAction: PendingDeleteAction? = null
+    @Volatile private var suppressNextBackgroundLock = false
+
     val settings: StateFlow<GallerySettings> = prefs.settingsFlow.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         GallerySettings()
     )
 
-    private val allEnrichedMedia: StateFlow<List<MediaItemUi>> = repository.allEnrichedMedia.stateIn(
+    val allEnrichedMedia: StateFlow<List<MediaItemUi>> = repository.allEnrichedMedia.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         emptyList()
@@ -168,6 +181,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             showHiddenFolders = s.showHiddenFolders
         )
         sortMediaItems(filtered, s.sortOrder)
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val mainGalleryGrouped: StateFlow<List<DateGroup>> = combine(
+        mainGalleryItems,
+        settings
+    ) { items, s ->
+        if (s.groupByDate) groupItemsByDate(items) else emptyList()
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val videoItems: StateFlow<List<MediaItemUi>> = combine(
@@ -414,9 +434,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun moveOrCopyMedia(items: List<PhotoMetadataEntity>, album: AlbumEntity, isCopy: Boolean) {
         viewModelScope.launch {
             repository.moveOrCopyMedia(items, album, isCopy)
-                .onSuccess { count ->
-                    val verb = if (isCopy) "Copied" else "Moved"
-                    _snackbar.emit("$verb $count item${if (count == 1) "" else "s"} to ${album.name}")
+                .onSuccess { result ->
+                    if (!isCopy && result.deleteOriginalSender != null && result.pendingDeleteIds.isNotEmpty()) {
+                        activePendingDeleteAction = PendingDeleteAction.MoveOriginal(result.pendingDeleteIds)
+                        _snackbar.emit("Copied to ${album.name} — confirm removing original")
+                        _pendingDeleteSender.emit(result.deleteOriginalSender)
+                    } else {
+                        val verb = if (isCopy) "Copied" else "Moved"
+                        _snackbar.emit("$verb ${result.processedCount} item${if (result.processedCount == 1) "" else "s"} to ${album.name}")
+                    }
                     clearSelection()
                 }
                 .onFailure { _snackbar.emit(it.message ?: "Operation failed") }
@@ -430,8 +456,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 repository.moveToRecycleBin(items)
                 _snackbar.emit("Moved ${items.size} item${if (items.size == 1) "" else "s"} to Recycle Bin")
             } else {
-                repository.permanentlyDeleteMediaDirectly(items)
-                _snackbar.emit("Deleted ${items.size} item${if (items.size == 1) "" else "s"}")
+                val result = repository.permanentlyDeleteMediaDirectly(items)
+                if (result.deleteOriginalSender != null && result.pendingDeleteIds.isNotEmpty()) {
+                    activePendingDeleteAction = PendingDeleteAction.PermanentDelete(
+                        mediaIds = result.pendingDeleteIds,
+                        removeFromBin = false
+                    )
+                    _pendingDeleteSender.emit(result.deleteOriginalSender)
+                } else {
+                    _snackbar.emit("Deleted ${result.deletedCount} item${if (result.deletedCount == 1) "" else "s"}")
+                }
             }
             clearSelection()
         }
@@ -446,23 +480,86 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     fun permanentlyDeleteRecycled(items: List<RecycleBinEntity>) {
         viewModelScope.launch {
-            repository.permanentlyDelete(items)
-            _snackbar.emit("Permanently deleted ${items.size} item${if (items.size == 1) "" else "s"}")
+            val result = repository.permanentlyDelete(items)
+            if (result.deleteOriginalSender != null && result.pendingDeleteIds.isNotEmpty()) {
+                activePendingDeleteAction = PendingDeleteAction.PermanentDelete(
+                    mediaIds = result.pendingDeleteIds,
+                    removeFromBin = true
+                )
+                _pendingDeleteSender.emit(result.deleteOriginalSender)
+            } else {
+                _snackbar.emit("Permanently deleted ${result.deletedCount} item${if (result.deletedCount == 1) "" else "s"}")
+            }
         }
     }
 
     fun emptyRecycleBin() {
         viewModelScope.launch {
             val all = recycleBinItems.value
-            repository.emptyRecycleBin(all)
-            _snackbar.emit("Recycle bin emptied")
+            val result = repository.emptyRecycleBin(all)
+            if (result.deleteOriginalSender != null && result.pendingDeleteIds.isNotEmpty()) {
+                activePendingDeleteAction = PendingDeleteAction.PermanentDelete(
+                    mediaIds = result.pendingDeleteIds,
+                    removeFromBin = true
+                )
+                _pendingDeleteSender.emit(result.deleteOriginalSender)
+            } else {
+                _snackbar.emit("Recycle bin emptied")
+            }
+        }
+    }
+
+    fun onDeleteConsentResult(approved: Boolean) {
+        val action = activePendingDeleteAction ?: PendingDeleteAction.VaultOriginal
+        activePendingDeleteAction = null
+        viewModelScope.launch {
+            when (action) {
+                PendingDeleteAction.VaultOriginal -> {
+                    _snackbar.emit(
+                        if (approved) "Original removed from public gallery"
+                        else "Encrypted copy saved; original kept in gallery"
+                    )
+                }
+                is PendingDeleteAction.MoveOriginal -> {
+                    if (approved) {
+                        repository.finalizePendingDelete(action.mediaIds, removeFromBin = true)
+                        _snackbar.emit("Moved ${action.mediaIds.size} item${if (action.mediaIds.size == 1) "" else "s"}")
+                    } else {
+                        _snackbar.emit("Copy saved; original kept in gallery")
+                    }
+                }
+                is PendingDeleteAction.PermanentDelete -> {
+                    if (approved) {
+                        repository.finalizePendingDelete(action.mediaIds, removeFromBin = action.removeFromBin)
+                        _snackbar.emit("Permanently deleted ${action.mediaIds.size} item${if (action.mediaIds.size == 1) "" else "s"}")
+                    } else {
+                        _snackbar.emit("Delete canceled — original kept")
+                    }
+                }
+            }
         }
     }
 
     fun setMediaPrivate(mediaIds: List<Long>, isPrivate: Boolean) {
         viewModelScope.launch {
-            repository.setMediaPrivate(mediaIds, isPrivate)
-            _snackbar.emit(if (isPrivate) "Moved to Private Vault" else "Restored to Gallery")
+            val result = repository.setMediaPrivate(mediaIds, isPrivate)
+            val msg = when {
+                isPrivate && result.failedCount > 0 ->
+                    "Encrypted ${result.processedCount} item(s); ${result.failedCount} failed"
+                isPrivate && result.deleteOriginalSender != null ->
+                    "Encrypted in Private Vault — confirm removing original"
+                isPrivate ->
+                    "Encrypted & moved ${result.processedCount} item(s) to Private Vault"
+                result.failedCount > 0 ->
+                    "Restored ${result.processedCount} item(s); ${result.failedCount} failed"
+                else ->
+                    "Decrypted & restored ${result.processedCount} item(s) to Gallery"
+            }
+            _snackbar.emit(msg)
+            result.deleteOriginalSender?.let {
+                activePendingDeleteAction = PendingDeleteAction.VaultOriginal
+                _pendingDeleteSender.emit(it)
+            }
             clearSelection()
         }
     }
@@ -471,6 +568,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val intent = repository.fileOps.prepareShareIntent(items, stripExif)
             if (intent != null) {
+                suppressNextBackgroundLock()
                 onIntent(Intent.createChooser(intent, if (stripExif) "Share (EXIF removed)" else "Share"))
             } else {
                 _snackbar.emit("Nothing to share")
@@ -519,7 +617,26 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     // ---- Security / App Lock ----
     fun unlockApp() { _isAppUnlocked.value = true }
     fun unlockVault() { _isVaultUnlocked.value = true }
-    fun lockVault() { _isVaultUnlocked.value = false }
+    fun lockVault() {
+        _isVaultUnlocked.value = false
+        repository.vaultStorage.clearStreamCache()
+    }
+
+    fun suppressNextBackgroundLock() {
+        suppressNextBackgroundLock = true
+    }
+
+    fun onAppBackgrounded() {
+        if (suppressNextBackgroundLock) {
+            suppressNextBackgroundLock = false
+            return
+        }
+        lockVault()
+        val current = settings.value
+        if (current.appLockEnabled && current.lockMethod != LockMethod.NONE) {
+            _isAppUnlocked.value = false
+        }
+    }
 
     fun configureLock(method: LockMethod, secret: String, enableBiometric: Boolean) {
         viewModelScope.launch {

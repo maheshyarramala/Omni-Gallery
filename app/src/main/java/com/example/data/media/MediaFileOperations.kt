@@ -19,6 +19,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
+import android.media.MediaMetadataRetriever
+
 data class ExifMetadata(
     val cameraMake: String? = null,
     val cameraModel: String? = null,
@@ -31,7 +33,10 @@ data class ExifMetadata(
     val dimensions: String? = null,
     val gpsCoordinates: String? = null,
     val flash: String? = null,
-    val whiteBalance: String? = null
+    val whiteBalance: String? = null,
+    val videoBitrate: String? = null,
+    val videoFrameRate: String? = null,
+    val videoCodec: String? = null
 ) {
     val hasAnyExif: Boolean
         get() = listOfNotNull(
@@ -39,6 +44,13 @@ data class ExifMetadata(
             aperture, exposureTime, iso, gpsCoordinates
         ).isNotEmpty()
 }
+
+data class RestoredMediaInfo(
+    val uri: Uri,
+    val relativePath: String,
+    val bucketId: Long,
+    val bucketName: String
+)
 
 class MediaFileOperations(private val context: Context) {
 
@@ -102,6 +114,53 @@ class MediaFileOperations(private val context: Context) {
         }.getOrDefault(ExifMetadata())
     }
 
+    suspend fun readVideoMetadata(uri: Uri, fallbackMedia: PhotoMetadataEntity): ExifMetadata =
+        withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                if (uri.scheme == "file" && uri.path != null) {
+                    retriever.setDataSource(uri.path)
+                } else {
+                    retriever.setDataSource(context, uri)
+                }
+                val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+                    ?: fallbackMedia.width
+                val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+                    ?: fallbackMedia.height
+                val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                val bitrateBps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()
+                val frameRateRaw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()
+                val mime = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)?.takeIf { it.isNotBlank() }
+
+                val dimStr = if (width > 0 && height > 0) "$width × $height" else null
+                val bitrateStr = bitrateBps?.takeIf { it > 0L }?.let { bps ->
+                    if (bps >= 1_000_000L) String.format(java.util.Locale.US, "%.1f Mbps", bps / 1_000_000.0)
+                    else "${bps / 1_000L} kbps"
+                }
+                val fpsStr = frameRateRaw?.takeIf { it > 0f }?.let { fps ->
+                    if (fps % 1f == 0f) "${fps.toInt()} fps" else String.format(java.util.Locale.US, "%.2f fps", fps)
+                }
+                val orientationStr = when (rotation) {
+                    90 -> "Rotated 90°"
+                    180 -> "Rotated 180°"
+                    270 -> "Rotated 270°"
+                    else -> "Normal"
+                }
+
+                ExifMetadata(
+                    dimensions = dimStr,
+                    orientation = orientationStr,
+                    videoBitrate = bitrateStr,
+                    videoFrameRate = fpsStr,
+                    videoCodec = mime
+                )
+            } catch (_: Throwable) {
+                ExifMetadata()
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+
     suspend fun renameInMediaStore(media: PhotoMetadataEntity, newDisplayName: String): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -145,7 +204,7 @@ class MediaFileOperations(private val context: Context) {
     ): Result<PhotoMetadataEntity> = withContext(Dispatchers.IO) {
         runCatching {
             val sourceUri = Uri.parse(media.contentUri)
-            val safeFolder = targetAlbumName.replace(Regex("[^a-zA-Z0-9 _-]"), "").trim().ifEmpty { "TagVault" }
+            val safeFolder = targetAlbumName.replace(Regex("[^a-zA-Z0-9 _-]"), "").trim().ifEmpty { "Omni Gallery" }
             val relativePath = if (media.isVideo) {
                 "${Environment.DIRECTORY_MOVIES}/$safeFolder/"
             } else {
@@ -199,6 +258,62 @@ class MediaFileOperations(private val context: Context) {
                 )
             } catch (error: Throwable) {
                 // Remove incomplete destination rows so failed copies do not leave ghost media.
+                runCatching { context.contentResolver.delete(destUri, null, null) }
+                throw error
+            }
+        }
+    }
+
+    suspend fun restoreStreamToMediaStore(
+        media: PhotoMetadataEntity,
+        writeContent: (java.io.OutputStream) -> Result<Long>
+    ): Result<RestoredMediaInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safeFolder = media.bucketName
+                .replace(Regex("[^a-zA-Z0-9 _-]"), "")
+                .trim()
+                .ifEmpty { "Omni Gallery" }
+            val relativePath = if (media.isVideo) {
+                "${Environment.DIRECTORY_MOVIES}/$safeFolder/"
+            } else {
+                "${Environment.DIRECTORY_PICTURES}/$safeFolder/"
+            }
+            val collection = if (media.isVideo) {
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            } else {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, media.displayName)
+                put(MediaStore.MediaColumns.MIME_TYPE, media.mimeType)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+            }
+            val destUri = context.contentResolver.insert(collection, values)
+                ?: throw IllegalStateException("Could not restore media to gallery")
+            try {
+                val writeResult = context.contentResolver.openOutputStream(destUri)?.use { out ->
+                    writeContent(out)
+                } ?: throw IllegalStateException("Could not open destination output stream")
+                writeResult.getOrThrow()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val published = context.contentResolver.update(
+                        destUri,
+                        ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                        null,
+                        null
+                    )
+                    check(published > 0) { "Could not publish restored media" }
+                }
+                RestoredMediaInfo(
+                    uri = destUri,
+                    relativePath = relativePath,
+                    bucketId = safeFolder.lowercase().hashCode().toLong(),
+                    bucketName = safeFolder
+                )
+            } catch (error: Throwable) {
                 runCatching { context.contentResolver.delete(destUri, null, null) }
                 throw error
             }
