@@ -28,6 +28,7 @@ data class MediaItemUi(
     val bucketId: Long get() = entity.bucketId
     val bucketName: String get() = entity.bucketName
     val dateTaken: Long get() = entity.dateTaken
+    val dateModified: Long get() = entity.dateModified
     val durationMs: Long get() = entity.durationMs
     val sizeBytes: Long get() = entity.sizeBytes
     val mimeType: String get() = entity.mimeType
